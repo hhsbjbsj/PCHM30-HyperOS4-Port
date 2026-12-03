@@ -28,7 +28,7 @@ unzip -o -j "$WORK/donor.zip" payload.bin -d "$WORK"
 rm -f "$WORK/donor.zip"
 ls -lh "$WORK/payload.bin"
 
-WANT_PARTS="system,system_ext,product,mi_ext,product_services"
+WANT_PARTS="system,system_ext,product,mi_ext,mi_product,product_services"
 AVAILABLE_PARTS="$(payload-dumper-go -l "$WORK/payload.bin" 2>&1 || true)"
 echo "=== Payload partitions list ==="
 echo "$AVAILABLE_PARTS"
@@ -121,33 +121,62 @@ for name in system_ext product product_services; do
   rm -rf "$src"
 done
 
-# Merge Xiaomi mi_ext overlay partition cleanly into product / system_ext / system AND keep /mi_ext metadata!
-if [ -d "$WORK/extracted/mi_ext" ]; then
-  echo "  Merging Xiaomi mi_ext partition..."
-  ls -la "$WORK/extracted/mi_ext"
-  [ -d "$WORK/extracted/mi_ext/product" ] && cp -a "$WORK/extracted/mi_ext/product/." "$PROD_DIR/" && echo "    mi_ext/product -> $PROD_DIR"
-  [ -d "$WORK/extracted/mi_ext/system_ext" ] && cp -a "$WORK/extracted/mi_ext/system_ext/." "$SYSEXT_DIR/" && echo "    mi_ext/system_ext -> $SYSEXT_DIR"
-  [ -d "$WORK/extracted/mi_ext/system" ] && cp -a "$WORK/extracted/mi_ext/system/." "$SYS_DIR/" && echo "    mi_ext/system -> $SYS_DIR"
-  mkdir -p "$WORK/merged/mi_ext"
-  for item in etc build.prop; do
-    [ -e "$WORK/extracted/mi_ext/$item" ] && cp -a "$WORK/extracted/mi_ext/$item" "$WORK/merged/mi_ext/"
-  done
-  if [ -d "$WORK/extracted/mi_ext/etc" ]; then
-    for sub in "$WORK/extracted/mi_ext/etc"/*; do
-      [ -e "$sub" ] || continue
-      sb="$(basename "$sub")"
-      case "$sb" in
-        build.prop|selinux)
-          echo "    [KEEP IN /mi_ext/etc ONLY] $sb"
-          ;;
-        *)
-          cp -a "$sub" "$PROD_DIR/etc/"
-          ;;
-      esac
+# Merge Xiaomi mi_ext & mi_product overlay partitions cleanly into product / system_ext / system
+# WITHOUT clobbering existing build.prop files (collect extra .prop files for safe merging in Step 7)!
+mkdir -p "$WORK/extra_props"
+for extra_part in mi_ext mi_product; do
+  ep_dir="$WORK/extracted/$extra_part"
+  if [ -d "$ep_dir" ]; then
+    echo "  Merging Xiaomi $extra_part partition..."
+    ls -la "$ep_dir"
+    # Collect any *.prop files inside extra_part before merging so they never clobber partition build.prop
+    idx=0
+    while IFS= read -r -d '' pf; do
+      idx=$((idx + 1))
+      cp -f "$pf" "$WORK/extra_props/${extra_part}_${idx}_$(basename "$pf")"
+      echo "    [COLLECT PROP] ${pf#$ep_dir/} -> extra_props/${extra_part}_${idx}_$(basename "$pf")"
+    done < <(find "$ep_dir" -type f -name "*.prop" -print0 2>/dev/null || true)
+
+    for subp in product system_ext system; do
+      if [ -d "$ep_dir/$subp" ]; then
+        case "$subp" in
+          product)    dst_sub="$PROD_DIR" ;;
+          system_ext) dst_sub="$SYSEXT_DIR" ;;
+          system)     dst_sub="$SYS_DIR" ;;
+        esac
+        # Back up existing partition build.prop(s) before cp -a so extra_part never clobbers them
+        [ -f "$dst_sub/build.prop" ] && cp -a "$dst_sub/build.prop" "$WORK/bak_${subp}_root_build.prop"
+        [ -f "$dst_sub/etc/build.prop" ] && cp -a "$dst_sub/etc/build.prop" "$WORK/bak_${subp}_etc_build.prop"
+        cp -a "$ep_dir/$subp/." "$dst_sub/"
+        [ -f "$WORK/bak_${subp}_root_build.prop" ] && mv -f "$WORK/bak_${subp}_root_build.prop" "$dst_sub/build.prop"
+        [ -f "$WORK/bak_${subp}_etc_build.prop" ] && mv -f "$WORK/bak_${subp}_etc_build.prop" "$dst_sub/etc/build.prop"
+        echo "    $extra_part/$subp -> $dst_sub (preserving existing build.prop)"
+      fi
     done
+
+    if [ "$extra_part" = "mi_ext" ]; then
+      mkdir -p "$WORK/merged/mi_ext"
+      for item in etc build.prop; do
+        [ -e "$ep_dir/$item" ] && cp -a "$ep_dir/$item" "$WORK/merged/mi_ext/"
+      done
+    fi
+    if [ -d "$ep_dir/etc" ]; then
+      for sub in "$ep_dir/etc"/*; do
+        [ -e "$sub" ] || continue
+        sb="$(basename "$sub")"
+        case "$sb" in
+          build.prop|*.prop|selinux)
+            echo "    [DEFER PROP/SELINUX] $extra_part/etc/$sb"
+            ;;
+          *)
+            cp -a "$sub" "$PROD_DIR/etc/"
+            ;;
+        esac
+      done
+    fi
+    rm -rf "$ep_dir"
   fi
-  rm -rf "$WORK/extracted/mi_ext"
-fi
+done
 
 # Ensure mountpoint stubs exist for PCHM30 frozen partitions
 mkdir -p "$WORK/merged/vendor" "$WORK/merged/odm" "$WORK/merged/my_preload" "$WORK/merged/my_company" "$WORK/merged/mnt/vendor"
@@ -1020,12 +1049,13 @@ dedup("hwservice_contexts", vdir/"vendor_hwservice_contexts", [
 PY
 
 echo "===== 7. APPLYING HYPEROS BUILD.PROP, FIRMWARE SYMLINKS & BOOTANIMATION SCALING ====="
-python3 - "$WORK/merged" "$SYS_DIR" "$SYSEXT_DIR" "$PROD_DIR" "$DONOR_DEVICE" <<'PY'
+python3 - "$WORK/merged" "$SYS_DIR" "$SYSEXT_DIR" "$PROD_DIR" "$DONOR_DEVICE" "$WORK/extra_props" <<'PY'
 import sys
 from pathlib import Path
 
 root, sys_dir, sysext_dir, prod_dir = map(Path, sys.argv[1:5])
 donor_dev = sys.argv[5]
+extra_props_dir = Path(sys.argv[6])
 
 strip_prefixes = (
     "ro.vendor.api_level",
@@ -1040,6 +1070,13 @@ strip_prefixes = (
     "ro.debuggable",
     "ro.control_privapp_permissions",
     "ro.miui.notch",
+    "ro.miui.product.home",
+    "ro.miui.build.region",
+    "persist.sys.miui_animator_sched.bigcores",
+    "persist.sys.miui_animator_sched.big_prime_cores",
+    "ro.miui.affinity.sfre",
+    "ro.miui.affinity.sfui",
+    "ro.surface_flinger.use_content_detection_for_refresh_rate",
     "ro.display.underscreen.",
     "persist.vendor.display.",
     "ro.vendor.display.ad",
@@ -1069,7 +1106,7 @@ def patch_prop(path, overrides=None, strips=()):
 for bp in sorted(root.rglob("build.prop")):
     patch_prop(bp, strips=strip_prefixes)
 
-# CRITICAL Android 17 on Linux 4.14 + Early Root ADB properties MUST live in /system/build.prop!
+# CRITICAL Android 17 on Linux 4.14 + Early Root ADB + 60Hz LCD smoothness properties MUST live in /system/build.prop!
 sys_overrides = {
     "ro.bpf.kver_override": "5.15.148",
     "ro.dalvik.vm.enable_uffd_gc": "false",
@@ -1077,6 +1114,7 @@ sys_overrides = {
     "ro.sf.lcd_density": "280",
     "persist.sys.display.density": "280",
     "debug.sf.auto_latch_unsignaled": "1",
+    "ro.surface_flinger.use_content_detection_for_refresh_rate": "false",
     "ro.debuggable": "1",
     "ro.secure": "0",
     "ro.adb.secure": "0",
@@ -1092,20 +1130,56 @@ sys_overrides = {
 }
 patch_prop(sys_dir / "build.prop", overrides=sys_overrides)
 
+# Merge safe HyperOS 4.0 properties from mi_ext / mi_product into /product/etc/build.prop
+# (Android init does not auto-load /mi_ext/etc/build.prop in single-SAR mode!)
 prod_prop = prod_dir / "etc/build.prop"
-prod_overrides = {
+skip_extra_prefixes = (
+    "ro.vendor.", "persist.vendor.", "ro.odm.", "ro.bootimage.", "ro.product.vendor.",
+    "ro.product.odm.", "ro.build.ab_update", "ro.virtual_ab.", "ro.boot.", "ro.hardware.",
+)
+extra_merged = {}
+if extra_props_dir.is_dir():
+    for pf in sorted(extra_props_dir.glob("*.prop")):
+        for line in pf.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if not k or any(k == p or k.startswith(p) for p in strip_prefixes + skip_extra_prefixes):
+                continue
+            if k in sys_overrides:
+                continue
+            extra_merged[k] = v
+        print(f"  [PASS] Collected safe HyperOS props from {pf.name} (total={len(extra_merged)})")
+
+prod_overrides = dict(extra_merged)
+prod_overrides.update({
+    # CRITICAL: activates /product/overlay/MiuiHomeLauncherResOverlay.apk (static RRO gated on ro.miui.product.home=com.miui.home)
+    # -> sets config_recentsComponentName=com.miui.home/com.miui.home.recents.RecentsActivity
+    # -> connects SystemUI LauncherProxyService to com.miui.home/com.rust.hyper_launcher.recents.TouchInteractionService
+    # -> unlocks full-screen bottom swipe-up Home/Recents gestures & fluid HyperOS 4.0 QuickStep spring animations!
+    "ro.miui.product.home": "com.miui.home",
     "ro.miui.region": "CN",
+    "ro.miui.build.region": "cn",
     "ro.miui.cust_variant": "cn",
+    "ro.mi.os.version.name": "OS4.0",
+    "ro.mi.os.version.code": "4",
     "ro.product.marketname": "OPPO A11x (HyperOS)",
     "ro.product.odm.marketname": "OPPO A11x",
     "ro.product.mod_device": donor_dev,
     "persist.sys.miui_optimization": "true",
     "persist.sys.power.default.powermode": "middle",
+    # SM6125 (Snapdragon 665) real Kryo 260 Gold big cores are cpu4-7 (donor SM8650 used 2-7/2-6)
+    "persist.sys.miui_animator_sched.bigcores": "4-7",
+    "persist.sys.miui_animator_sched.big_prime_cores": "4-7",
+    "ro.miui.affinity.sfre": "4-7",
+    "ro.miui.affinity.sfui": "4-7",
     "ro.vendor.aod.support": "false",
     "ro.miui.support_super_wallpaper": "false",
-}
+})
 patch_prop(prod_prop, overrides=prod_overrides)
-print(f"  [PASS] Patched system & product build.prop (BPF 5.15.148, uffd_gc=false, LCD 280 DPI, early ADB, CN region)")
+print(f"  [PASS] Patched system & product build.prop (ro.miui.product.home=com.miui.home, mi_ext/mi_product props={len(extra_merged)}, SM6125 bigcores=4-7, 60Hz VRR lock)")
 PY
 
 # Symlink /system/etc/firmware/tp -> /odm/firmware/tp for PCHM30 NT36525B touch firmware
