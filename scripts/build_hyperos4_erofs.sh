@@ -308,6 +308,155 @@ install_cil_if_missing "$ASSETS_DIR/selinux/android17/system/30.0.compat.cil" "$
 install_cil_if_missing "$ASSETS_DIR/selinux/android17/system_ext/30.0.cil" "$SYSEXT_DIR/etc/selinux/mapping/30.0.cil"
 install_cil_if_missing "$ASSETS_DIR/selinux/android17/product/30.0.cil" "$PROD_DIR/etc/selinux/mapping/30.0.cil"
 
+# 6.2b Sanitize 30.0*.cil against HyperOS 4.0 + frozen PCHM30 vendor policy and VERIFY with real secilc!
+echo "=== Sanitizing SELinux 30.0*.cil mappings & compiling full policy with real secilc ==="
+python3 - "$SYS_DIR" "$SYSEXT_DIR" "$PROD_DIR" "$ASSETS_DIR/selinux/vendor_verify" "$WORK" <<'PY'
+import os, re, subprocess, sys
+from pathlib import Path
+
+sys_dir, sysext_dir, prod_dir, vdir, work_dir = map(Path, sys.argv[1:6])
+
+# Exact CIL set compiled by Android init SetupSelinux on PCHM30 (vendor plat_sepolicy_vers=30.0)
+mapping_cils = [
+    sys_dir / "etc/selinux/mapping/30.0.cil",
+    sys_dir / "etc/selinux/mapping/30.0.compat.cil",
+    sysext_dir / "etc/selinux/mapping/30.0.cil",
+    prod_dir / "etc/selinux/mapping/30.0.cil",
+]
+base_cils = [
+    sys_dir / "etc/selinux/plat_sepolicy.cil",
+    sysext_dir / "etc/selinux/system_ext_sepolicy.cil",
+    prod_dir / "etc/selinux/product_sepolicy.cil",
+    vdir / "plat_pub_versioned.cil",
+    vdir / "vendor_sepolicy.cil",
+]
+# Also include any donor genfs / versioned CILs in system/system_ext/product if present
+for extra in [
+    sys_dir / "etc/selinux/plat_sepolicy_genfs_202504.cil",
+    sys_dir / "etc/selinux/plat_sepolicy_genfs_202604.cil",
+]:
+    if extra.is_file():
+        base_cils.append(extra)
+
+all_cils = [p for p in base_cils + mapping_cils if p.is_file()]
+print("  CIL inputs:", [str(p.name) for p in all_cils])
+
+# 1. Collect all declared types, typeattributes, and typealiases across base + mapping CILs
+decl_re = re.compile(r'^\s*\((type|typeattribute|typealias)\s+([^\s()]+)\s*\)')
+base_decls = set()
+for p in base_cils:
+    if not p.is_file():
+        continue
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = decl_re.match(line)
+        if m:
+            base_decls.add(m.group(2))
+
+# Deduplicate (type/typeattribute) in mapping_cils against base_decls & earlier mapping_cils,
+# AND collect all declared mapping attributes
+seen_decls = set(base_decls)
+for mp in mapping_cils:
+    if not mp.is_file():
+        continue
+    out, dedup_cnt = [], 0
+    for line in mp.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = decl_re.match(line)
+        if m:
+            sym = m.group(2)
+            if sym in seen_decls:
+                out.append(f"; [PCHM30-DEDUP] {line}")
+                dedup_cnt += 1
+                continue
+            seen_decls.add(sym)
+        out.append(line)
+    if dedup_cnt:
+        mp.write_text("\n".join(out) + "\n", encoding="utf-8")
+        print(f"  [DEDUP] Commented {dedup_cnt} duplicate decls in {mp}")
+
+# 2. Filter (typeattributeset ATTR (T1 T2 ...)) and (expandtypeattribute (ATTR) ...) in mapping_cils
+#    so OPPO/ColorOS-only missing types (like TheiaBinderService) are stripped while keeping all valid types!
+tas_re = re.compile(r'^(\s*\(typeattributeset\s+)([^\s()]+)(\s+\()(.*?)(\)\s*\)\s*)$')
+exp_re = re.compile(r'^(\s*\(expandtypeattribute\s+\()([^\s()]+)(\)\s+\w+\s*\)\s*)$')
+for mp in mapping_cils:
+    if not mp.is_file():
+        continue
+    out, dropped_lines, pruned_syms = [], 0, 0
+    for line in mp.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = tas_re.match(line)
+        if m:
+            lhs = m.group(2)
+            rhs_tokens = m.group(4).split()
+            if lhs not in seen_decls:
+                out.append(f"; [PCHM30-MISSING-LHS] {line}")
+                dropped_lines += 1
+                continue
+            # Keep CIL operators (and, or, not, xor, all) and declared symbols
+            cil_ops = {"and", "or", "not", "xor", "all"}
+            if any("(" in t or ")" in t for t in rhs_tokens):
+                # Complex boolean expression: check bare identifiers
+                idents = [t.strip("()") for t in rhs_tokens if t.strip("()") and t.strip("()") not in cil_ops]
+                if all(t in seen_decls for t in idents):
+                    out.append(line)
+                else:
+                    out.append(f"; [PCHM30-MISSING-EXPR] {line}")
+                    dropped_lines += 1
+            else:
+                kept = [t for t in rhs_tokens if t in seen_decls or t in cil_ops]
+                pruned_syms += len(rhs_tokens) - len(kept)
+                if kept:
+                    out.append(f"{m.group(1)}{lhs}{m.group(3)}{' '.join(kept)}{m.group(5)}")
+                else:
+                    out.append(f"; [PCHM30-EMPTY-TAS] {line}")
+                    dropped_lines += 1
+            continue
+        em = exp_re.match(line)
+        if em and em.group(2) not in seen_decls:
+            out.append(f"; [PCHM30-MISSING-EXP] {line}")
+            dropped_lines += 1
+            continue
+        out.append(line)
+    mp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    print(f"  [SANITIZE] {mp.parent.parent.parent.name}/{mp.name}: dropped {dropped_lines} lines, pruned {pruned_syms} missing RHS symbols")
+
+# 3. Compile with real secilc (exact Android init flags: -M true -G -N -c 30)!
+#    If any remaining line in a mapping CIL fails AST resolution, comment it out iteratively & re-verify.
+test_bin = work_dir / "test_sepolicy"
+mapping_set = {str(p.resolve()) for p in mapping_cils if p.is_file()}
+err_line_re = re.compile(r'at\s+(\S+\.cil):(\d+)')
+
+for attempt in range(1, 80):
+    cmd = [
+        "secilc", "-M", "true", "-G", "-N", "-c", "30",
+        "-o", str(test_bin), "-f", "/dev/null",
+        *[str(p) for p in all_cils],
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode == 0 and test_bin.is_file() and test_bin.stat().st_size > 100000:
+        print(f"  [PASS] secilc compiled full HyperOS4 + PCHM30 vendor SELinux policy cleanly! ({test_bin.stat().st_size:,} bytes, attempt {attempt})")
+        test_bin.unlink(missing_ok=True)
+        break
+    stderr = (r.stderr or "") + "\n" + (r.stdout or "")
+    matches = err_line_re.findall(stderr)
+    fixed_any = False
+    for fpath, lno_s in matches:
+        rp = str(Path(fpath).resolve())
+        lno = int(lno_s)
+        if rp in mapping_set:
+            p = Path(rp)
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            if 1 <= lno <= len(lines) and not lines[lno - 1].lstrip().startswith(";"):
+                print(f"  [SECILC-FIX #{attempt}] Commenting {p.name}:{lno}: {lines[lno-1][:100]}")
+                lines[lno - 1] = f"; [PCHM30-SECILC-FIX] {lines[lno - 1]}"
+                p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                fixed_any = True
+    if not fixed_any:
+        print("[FATAL] secilc failed and error is outside mapping CILs:\n" + stderr)
+        sys.exit(1)
+else:
+    print("[FATAL] secilc did not converge after 80 fixes")
+    sys.exit(1)
+PY
+
 PLAT_FC="$SYS_DIR/etc/selinux/plat_file_contexts"
 if [ -f "$PLAT_FC" ]; then
   grep -Eq '^/dev/ion[[:space:]]' "$PLAT_FC" || printf '\n/dev/ion u:object_r:ion_device:s0\n' >> "$PLAT_FC"
