@@ -343,18 +343,22 @@ print("  CIL inputs:", [str(p.name) for p in all_cils])
 
 # 1. Collect all declared types, typeattributes, and typealiases across base + mapping CILs
 decl_re = re.compile(r'^\s*\((type|typeattribute|typealias)\s+([^\s()]+)\s*\)')
-base_decls = set()
+base_all_decls = set()
+base_strict_decls = set()  # (type ...) and (typealias ...) cannot be duplicated; (typeattribute ...) can
 for p in base_cils:
     if not p.is_file():
         continue
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         m = decl_re.match(line)
         if m:
-            base_decls.add(m.group(2))
+            base_all_decls.add(m.group(2))
+            if m.group(1) in ("type", "typealias"):
+                base_strict_decls.add(m.group(2))
 
-# Deduplicate (type/typeattribute) in mapping_cils against base_decls & earlier mapping_cils,
-# AND collect all declared mapping attributes
-seen_decls = set(base_decls)
+# Deduplicate ONLY (type / typealias) in mapping_cils against base_strict_decls & earlier mapping_cils,
+# while collecting all declared types/typeattributes into seen_decls
+seen_decls = set(base_all_decls)
+seen_strict = set(base_strict_decls)
 for mp in mapping_cils:
     if not mp.is_file():
         continue
@@ -362,16 +366,18 @@ for mp in mapping_cils:
     for line in mp.read_text(encoding="utf-8", errors="replace").splitlines():
         m = decl_re.match(line)
         if m:
-            sym = m.group(2)
-            if sym in seen_decls:
+            kind, sym = m.group(1), m.group(2)
+            if kind in ("type", "typealias") and sym in seen_strict:
                 out.append(f"; [PCHM30-DEDUP] {line}")
                 dedup_cnt += 1
                 continue
             seen_decls.add(sym)
+            if kind in ("type", "typealias"):
+                seen_strict.add(sym)
         out.append(line)
     if dedup_cnt:
         mp.write_text("\n".join(out) + "\n", encoding="utf-8")
-        print(f"  [DEDUP] Commented {dedup_cnt} duplicate decls in {mp}")
+        print(f"  [DEDUP] Commented {dedup_cnt} duplicate type/alias decls in {mp}")
 
 # 2. Filter (typeattributeset ATTR (T1 T2 ...)) and (expandtypeattribute (ATTR) ...) in mapping_cils
 #    so OPPO/ColorOS-only missing types (like TheiaBinderService) are stripped while keeping all valid types!
@@ -390,10 +396,8 @@ for mp in mapping_cils:
                 out.append(f"; [PCHM30-MISSING-LHS] {line}")
                 dropped_lines += 1
                 continue
-            # Keep CIL operators (and, or, not, xor, all) and declared symbols
             cil_ops = {"and", "or", "not", "xor", "all"}
             if any("(" in t or ")" in t for t in rhs_tokens):
-                # Complex boolean expression: check bare identifiers
                 idents = [t.strip("()") for t in rhs_tokens if t.strip("()") and t.strip("()") not in cil_ops]
                 if all(t in seen_decls for t in idents):
                     out.append(line)
@@ -419,7 +423,32 @@ for mp in mapping_cils:
     print(f"  [SANITIZE] {mp.parent.parent.parent.name}/{mp.name}: dropped {dropped_lines} lines, pruned {pruned_syms} missing RHS symbols")
 
 # 3. Compile with real secilc (exact Android init flags: -M true -G -N -c 30)!
-#    If any remaining line in a mapping CIL fails AST resolution, comment it out iteratively & re-verify.
+#    Ubuntu 24.04 libsepol 3.5 doesn't yet recognize Android 17's new 'nlmsg' allowx/neverallowx kind,
+#    so for host verification ONLY we mirror base CILs to a temp dir with nlmsg allowx/neverallowx lines
+#    commented out (real donor CILs inside /system remain 100% untouched for Android 17's native /system/bin/secilc!).
+verify_dir = work_dir / "secilc_verify_base"
+verify_dir.mkdir(parents=True, exist_ok=True)
+verify_cils = []
+for idx, p in enumerate(base_cils):
+    if not p.is_file():
+        continue
+    vp = verify_dir / f"{idx:02d}_{p.name}"
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    out, nlmsg_cnt = [], 0
+    for l in lines:
+        if "nlmsg" in l and ("allowx" in l or "permissionx" in l):
+            out.append(f"; [HOST-SECILC-NLMSG-SKIP] {l}")
+            nlmsg_cnt += 1
+        else:
+            out.append(l)
+    vp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    if nlmsg_cnt:
+        print(f"  [VERIFY-MIRROR] Masked {nlmsg_cnt} nlmsg lines in temp copy of {p.name} (real file untouched)")
+    verify_cils.append(vp)
+for mp in mapping_cils:
+    if mp.is_file():
+        verify_cils.append(mp)
+
 test_bin = work_dir / "test_sepolicy"
 mapping_set = {str(p.resolve()) for p in mapping_cils if p.is_file()}
 err_line_re = re.compile(r'at\s+(\S+\.cil):(\d+)')
@@ -428,7 +457,7 @@ for attempt in range(1, 80):
     cmd = [
         "secilc", "-M", "true", "-G", "-N", "-c", "30",
         "-o", str(test_bin), "-f", "/dev/null",
-        *[str(p) for p in all_cils],
+        *[str(p) for p in verify_cils],
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode == 0 and test_bin.is_file() and test_bin.stat().st_size > 100000:
