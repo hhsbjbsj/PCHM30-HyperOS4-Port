@@ -257,29 +257,9 @@ echo "  [PASS] Removed donor DevicesAndroidOverlay.apk (161px punch-hole) so PCH
 rm -rf "$SYSEXT_DIR/priv-app/com.qualcomm.location" "$PROD_DIR/priv-app/com.qualcomm.location" 2>/dev/null || true
 echo "  [PASS] Removed incompatible SM8650 com.qualcomm.location crash-loop (native vendor gnss@2.1 GPS preserved)"
 
-# Replace donor zorn OLED 3200-nit displayconfig (min 0.000854597 -> blacks out PCHM30 LCD!) with PCHM30 LCD displayconfig (min 0.025 -> ~51/2047)
+# Remove donor zorn OLED 3200-nit display_id_*.xml so Android cleanly uses Pchm30BiometricOverlay.apk (priority 9999 > AospFrameworkResOverlay 1000, min backlight 0.025!)
 rm -f "$PROD_DIR/etc/displayconfig"/display_id_*.xml 2>/dev/null || true
-mkdir -p "$PROD_DIR/etc/displayconfig"
-cat > "$PROD_DIR/etc/displayconfig/display_id_4630946381280609153.xml" <<'EOF_DC'
-<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
-<displayConfiguration>
-    <screenBrightnessMap>
-        <point>
-            <value>0.025</value>
-            <nits>12.0</nits>
-        </point>
-        <point>
-            <value>1.0</value>
-            <nits>480.0</nits>
-        </point>
-    </screenBrightnessMap>
-    <highBrightnessMode enabled="false" />
-    <ambientLightHorizonLong>3000</ambientLightHorizonLong>
-    <ambientLightHorizonShort>1000</ambientLightHorizonShort>
-</displayConfiguration>
-EOF_DC
-chmod 0644 "$PROD_DIR/etc/displayconfig/display_id_4630946381280609153.xml"
-echo "  [PASS] Installed PCHM30 LCD display_id_4630946381280609153.xml (min backlight 0.025, HBM disabled)"
+echo "  [PASS] Removed donor OLED display_id_*.xml (Pchm30BiometricOverlay priority 9999 enforces 0.025 LCD min floor cleanly)"
 
 echo "=== Top 25 largest dirs after debloat ==="
 du -sm "$PROD_DIR"/app/* "$PROD_DIR"/priv-app/* "$SYSEXT_DIR"/app/* "$SYSEXT_DIR"/priv-app/* "$SYS_DIR"/app/* "$SYS_DIR"/priv-app/* 2>/dev/null \
@@ -710,7 +690,7 @@ python3 - "$SYS_DIR/etc/init" "$SYSEXT_DIR/etc/init" "$PROD_DIR/etc/init" <<'PY'
 import re, sys
 from pathlib import Path
 bad_services = (
-    "qseelogd", "iorapd", "loc_sys_service", "finddevice", "mtdservice", "mi_thermald",
+    "qseelogd", "iorapd", "launch_boost", "loc_sys_service", "finddevice", "mtdservice", "mi_thermald",
     "misight", "mqsasd", "secureboot", "gptresize", "checknv", "offline.log",
     "dmadio", "midfs", "milletmonitor", "miuitcptracker", "nativedebug",
     "cammsger", "cameraopt", "dumpaudiobinder", "hyper_bpfloader", "bpf_service",
