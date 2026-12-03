@@ -794,6 +794,12 @@ cat > "$BIO_OV/res/values/arrays.xml" <<'EOF_BIO_R'
     <string-array name="config_biometric_sensors">
         <item>0:2:15</item>
     </string-array>
+    <!-- PCHM30 LCD minimum backlight floor: donor zorn 4096-level OLED min float (~0.00024) rounds to 0 (pitch black!) on PCHM30 LCD -->
+    <integer name="config_screenBrightnessSettingMinimum">10</integer>
+    <integer name="config_screenBrightnessDim">10</integer>
+    <integer name="config_screenBrightnessDark">10</integer>
+    <item name="config_screenBrightnessSettingMinimumFloat" format="float" type="dimen">0.04</item>
+    <item name="config_screenBrightnessDimFloat" format="float" type="dimen">0.04</item>
 </resources>
 EOF_BIO_R
 aapt2 compile --dir "$BIO_OV/res" -o "$BIO_OV/res.zip"
