@@ -211,7 +211,7 @@ for pat in "*FindDevice*" "*MiuiCamera*" "*MiuiAod*" "*AOD*" "*MiuiDaemon*" "*Ms
            "*MiCredit*" "*MiFinance*" "*MiLive*" "*MiDrive*" "*MiReader*" "*Browser*" "*NewCall*" "*talkback*" \
            "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" "*QQ*" "*WeChat*" "*Alipay*" \
            "*HybridAccessory*" "*HybridPlatform*" "*Health*" "*MiFitness*" "*SmartHome*" "*MiHome*" \
-           "*MiLink*" "*MiCast*" "*MilinkCast*" "*Miravision*" "*MiuiBugReport*" "*BugReport*" "*Feedback*" \
+           "*MiCast*" "*MilinkCast*" "*Miravision*" "*MiuiBugReport*" "*BugReport*" "*Feedback*" \
            "*PersonalAssistant*" "*ContentExtension*" "*QuickSearchBox*" "Updater" "*CloudBackup*" \
            "*SuperWallpaper*" "*MiuiExtraPhoto*" "*GalleryEditor*"; do
   find "$SYS_DIR/app" "$SYS_DIR/priv-app" \
@@ -219,6 +219,10 @@ for pat in "*FindDevice*" "*MiuiCamera*" "*MiuiAod*" "*AOD*" "*MiuiDaemon*" "*Ms
        "$PROD_DIR/app" "$PROD_DIR/priv-app" \
        -maxdepth 2 -type d -iname "$pat" -print -exec rm -rf {} + 2>/dev/null || true
 done
+
+# Remove donor zorn (Redmi K80) immutable 161px punch-hole + 120px corner framework overlay so PCHM30 FrameworksResTarget.apk (54px waterdrop LCD) wins!
+rm -f "$PROD_DIR/overlay/DevicesAndroidOverlay.apk" "$SYSEXT_DIR/overlay/DevicesAndroidOverlay.apk" 2>/dev/null || true
+echo "  [PASS] Removed donor DevicesAndroidOverlay.apk (161px punch-hole) so PCHM30 54px waterdrop LCD wins"
 
 echo "=== Top 25 largest dirs after debloat ==="
 du -sm "$PROD_DIR"/app/* "$PROD_DIR"/priv-app/* "$SYSEXT_DIR"/app/* "$SYSEXT_DIR"/priv-app/* "$SYS_DIR"/app/* "$SYS_DIR"/priv-app/* 2>/dev/null \
@@ -463,6 +467,23 @@ for gp in sys_genfs_targets:
     if g_dedup:
         gp.write_text("\n".join(out) + "\n", encoding="utf-8")
         print(f"  [GENFSCON-DEDUP] Commented {g_dedup} colliding genfscon rules in {gp.name}")
+
+# 2c. Append SELinux Enforcing rules allowing pchm30-fingerprint-bridge (hal_fingerprint_default)
+#     to talk over hwbinder to frozen OPPO Android 11 vendor.oplus.hardware.biometrics.fingerprint@2.1 (hal_fingerprint_oppo)!
+se_map = sysext_dir / "etc/selinux/mapping/30.0.cil"
+if se_map.is_file():
+    fp_rules = """
+; [PCHM30-ENFORCING-FP-BRIDGE] Allow pchm30-fingerprint-bridge <-> vendor hal_fingerprint_oppo
+(allow hal_fingerprint_default hal_fingerprint_hwservice (hwservice_manager (find add)))
+(allow hal_fingerprint_default hal_fingerprint_oppo (binder (call transfer)))
+(allow hal_fingerprint_oppo hal_fingerprint_default (binder (call transfer)))
+(allow hal_fingerprint_default hal_fingerprint_oppo (fd (use)))
+(allow hal_fingerprint_oppo hal_fingerprint_default (fd (use)))
+"""
+    cur = se_map.read_text(encoding="utf-8", errors="replace")
+    if "PCHM30-ENFORCING-FP-BRIDGE" not in cur:
+        se_map.write_text(cur + "\n" + fp_rules, encoding="utf-8")
+        print("  [PASS] Added SELinux Enforcing hwbinder bridge rules for hal_fingerprint_default <-> hal_fingerprint_oppo")
 
 # 3. Compile with real secilc (exact Android init flags: -m -M true -G -N -c 30)!
 #    Ubuntu 24.04 libsepol 3.5 doesn't yet recognize Android 17's new 'nlmsg' allowx/neverallowx kind,
@@ -1125,6 +1146,8 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 /(system_ext|system/system_ext)/etc/vintf/manifest/pchm30-fingerprint-bridge\.xml u:object_r:system_file:s0
 /(system_ext|system/system_ext)/etc/pchm30(/.*)?                u:object_r:system_file:s0
 /(system_ext|system/system_ext)/etc/pchm30/fstab\.qcom          u:object_r:vendor_configs_file:s0
+/(system_ext|system/system_ext)/etc/pchm30/audio_policy_configuration\.xml u:object_r:vendor_configs_file:s0
+/(system_ext|system/system_ext)/etc/pchm30/mixer_paths\.xml     u:object_r:vendor_configs_file:s0
 /(system_ext|system/system_ext)/etc/pchm30/FrameworksResTarget\.apk u:object_r:vendor_overlay_file:s0
 /(system_ext|system/system_ext)/apex/com\.android\.vndk\.v30\.apex u:object_r:system_file:s0
 EOF_FC

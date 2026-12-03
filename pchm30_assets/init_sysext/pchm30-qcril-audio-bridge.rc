@@ -1,18 +1,10 @@
-# PCHM30 audio XML bind-mounts + stop vendor.atfwd (ColorOS 15 handles qcril natively)
+# PCHM30 audio XML direct read-only bind-mounts (SELinux Enforcing compatible via vendor_configs_file label)
 on init
     stop vendor.atfwd
 
 on property:init.svc.vendor.atfwd=running
     stop vendor.atfwd
 
-# Stage before early_hal starts. Keep the source partition read-only and give
-# the runtime copies a label that both audioserver and the vendor HAL may read.
 on post-fs
-    mkdir /mnt/pchm30-audio 0700 root root
-    copy /system_ext/etc/pchm30/audio_policy_configuration.xml /mnt/pchm30-audio/audio_policy_configuration.xml
-    copy /system_ext/etc/pchm30/mixer_paths.xml /mnt/pchm30-audio/mixer_paths.xml
-    restorecon /mnt/pchm30-audio/audio_policy_configuration.xml /mnt/pchm30-audio/mixer_paths.xml
-    chmod 0444 /mnt/pchm30-audio/audio_policy_configuration.xml
-    chmod 0444 /mnt/pchm30-audio/mixer_paths.xml
-    mount none /mnt/pchm30-audio/audio_policy_configuration.xml /vendor/etc/audio_policy_configuration.xml bind
-    mount none /mnt/pchm30-audio/mixer_paths.xml /odm/etc/mixer_paths.xml bind
+    mount none /system_ext/etc/pchm30/audio_policy_configuration.xml /vendor/etc/audio_policy_configuration.xml bind
+    mount none /system_ext/etc/pchm30/mixer_paths.xml /odm/etc/mixer_paths.xml bind
