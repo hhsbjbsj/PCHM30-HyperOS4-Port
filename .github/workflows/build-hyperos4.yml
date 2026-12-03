@@ -39,6 +39,17 @@ jobs:
       - name: Free runner disk space for 8GB OTA + extraction
         run: |
           df -h
+          # Preserve Google Android SDK aapt2 + modern android.jar before freeing /usr/local/lib/android (~12GB)
+          AAPT2_BIN="$(ls -v /usr/local/lib/android/sdk/build-tools/*/aapt2 2>/dev/null | tail -n1 || true)"
+          if [ -n "$AAPT2_BIN" ]; then
+            sudo install -m 0755 "$AAPT2_BIN" /usr/local/bin/aapt2
+            echo "Preserved modern aapt2: $AAPT2_BIN"
+          fi
+          ANDROID_JAR="$(ls -v /usr/local/lib/android/sdk/platforms/android-*/android.jar 2>/dev/null | tail -n1 || true)"
+          if [ -n "$ANDROID_JAR" ]; then
+            sudo install -m 0644 "$ANDROID_JAR" /usr/local/share/android-sdk-platform.jar
+            echo "Preserved modern android.jar: $ANDROID_JAR"
+          fi
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost || true
           df -h
 
@@ -49,8 +60,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           sudo apt-get update
-          sudo apt-get install -y erofs-utils aria2 zstd cpio unzip file android-sdk-libsparse-utils apksigner zipalign aapt aapt2 secilc
-          sudo apt-get install -y android-framework-res || true
+          sudo apt-get install -y erofs-utils aria2 zstd cpio unzip file android-sdk-libsparse-utils apksigner zipalign aapt secilc
 
           curl -fSL "https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz" -o /tmp/pd.tar.gz
           tar -xzf /tmp/pd.tar.gz -C /tmp

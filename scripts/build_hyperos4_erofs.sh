@@ -783,7 +783,7 @@ cat > "$BIO_OV/res/values/arrays.xml" <<'EOF_BIO_R'
 EOF_BIO_R
 aapt2 compile --dir "$BIO_OV/res" -o "$BIO_OV/res.zip"
 LINKED_BIO=0
-for fw_cand in "/usr/share/android-framework-res/framework-res.apk" "$SYS_DIR/framework/framework-res.apk"; do
+for fw_cand in "/usr/local/share/android-sdk-platform.jar" "$SYS_DIR/framework/framework-res.apk"; do
   [ -f "$fw_cand" ] || continue
   echo "  Trying aapt2 link with: $fw_cand"
   if aapt2 link \
