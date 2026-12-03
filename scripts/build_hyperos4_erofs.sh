@@ -786,40 +786,56 @@ PY
   echo "  [PASS] Signed patched FrameworksResTarget.apk"
 fi
 
-# 6.8b Pattern-patch /system/bin/surfaceflinger if QTI 3.x 0x080x0000 HWC opcode writers exist
-echo "=== Checking /system/bin/surfaceflinger for QTI 3.x 0x080x0000 HWC writers ==="
-if [ -f "$SYS_DIR/bin/surfaceflinger" ]; then
-  python3 - "$SYS_DIR/bin/surfaceflinger" <<'PY'
+# 6.8b Patch QTI 3.x 0x080x0000 HWC opcode writers in /system_ext/lib64/libsurfaceflinger.so (and /system/bin/surfaceflinger)
+# CRITICAL: PCHM30 Android 11 composer@2.4 rejects QTI 3.x opcodes 0x08000000/0x08010000/0x08030000/0x08040000 with BAD_PARAMETER (4),
+# freezing the physical LCD on the bootloader logo while SurfaceFlinger runs!
+echo "=== Patching QTI 3.x 0x080x0000 HWC opcode writers in libsurfaceflinger.so / surfaceflinger ==="
+python3 - "$SYSEXT_DIR/lib64/libsurfaceflinger.so" "$SYS_DIR/bin/surfaceflinger" <<'PY'
 import struct, sys
 from pathlib import Path
-sf_path = Path(sys.argv[1])
-buf = bytearray(sf_path.read_bytes())
-PACIASP = 0xD503233F
+
 RET = struct.pack("<I", 0xD65F03C0)
-target_opcodes = {0x800, 0x801, 0x803, 0x804}
-patched_entries = set()
-for off in range(0x80000, len(buf) - 4, 4):
-    w = struct.unpack_from("<I", buf, off)[0]
-    if (w & 0xFFE0001F) == 0x52A00001:
-        imm16 = (w >> 5) & 0xFFFF
-        if imm16 in target_opcodes:
-            entry = None
-            for back in range(4, 48, 4):
-                if off - back >= 0 and struct.unpack_from("<I", buf, off - back)[0] == PACIASP:
-                    entry = off - back
-                    break
-            if entry is not None and entry not in patched_entries:
-                buf[entry:entry + 4] = RET
-                patched_entries.add(entry)
-                print(f"  [PASS] Patched surfaceflinger QTI opcode 0x{imm16<<16:08x} writer @ 0x{entry:x} -> ret")
-if patched_entries:
-    sf_path.write_bytes(buf)
-    sf_path.chmod(0o755)
-    print(f"  [PASS] Patched {len(patched_entries)} QTI HWC opcode writers in surfaceflinger")
-else:
-    print("  [INFO] No matching movz w1,#0x80x0000 writers found in surfaceflinger")
+TARGET_SYMS = (
+    "HidlComposer13CommandWriter23qtiSetDisplayElapseTime",
+    "HidlComposer13CommandWriter15qtiSetLayerType",
+    "HidlComposer13CommandWriter22qtiSetClientTarget_3_1",
+    "HidlComposer13CommandWriter15qtiSetLayerFlag",
+)
+
+total_patched = 0
+for arg in sys.argv[1:]:
+    p = Path(arg)
+    if not p.is_file():
+        continue
+    buf = bytearray(p.read_bytes())
+    e_shoff = struct.unpack_from("<Q", buf, 40)[0]
+    e_shentsize, e_shnum = struct.unpack_from("<HH", buf, 58)
+    shs = [struct.unpack_from("<IIQQQQIIQQ", buf, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+    patched_here = set()
+    for sh in shs:
+        if sh[1] in (2, 11):  # SHT_SYMTAB / SHT_DYNSYM
+            sym_off, sym_sz, sym_link, sym_ent = sh[4], sh[5], sh[6], sh[9]
+            str_off = shs[sym_link][4]
+            for off in range(sym_off, sym_off + sym_sz, sym_ent):
+                st_name, _, _, st_shndx, st_val, _ = struct.unpack_from("<IBBHQQ", buf, off)
+                if st_val == 0 or st_shndx == 0 or st_shndx >= len(shs):
+                    continue
+                end = buf.find(b"\x00", str_off + st_name)
+                name = buf[str_off + st_name:end].decode("ascii", "ignore")
+                if any(t in name for t in TARGET_SYMS):
+                    sec = shs[st_shndx]
+                    foff = sec[4] + (st_val - sec[3])
+                    if foff not in patched_here:
+                        buf[foff:foff + 4] = RET
+                        patched_here.add(foff)
+                        print(f"  [PASS] Patched {p.name} {name} @ foff=0x{foff:x} -> ret")
+    if patched_here:
+        p.write_bytes(buf)
+        total_patched += len(patched_here)
+
+assert total_patched >= 4, f"[FATAL] Expected >=4 QTI HWC CommandWriter patches in libsurfaceflinger.so, got {total_patched}"
+print(f"  [PASS] Total QTI 3.x HWC opcode writers neutralized: {total_patched}")
 PY
-fi
 
 # 6.9 Patch QTI libupdateprof.qti.so (IQspmhal WDT) & libavenhancements.so (setupOmxVpp hardware video SIGSEGV) if present!
 echo "=== Checking & patching QTI libupdateprof.qti.so & libavenhancements.so if present ==="
