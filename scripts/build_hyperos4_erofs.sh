@@ -156,8 +156,10 @@ ln -sfn /mi_ext "$WORK/merged/mnt/vendor/mi_ext"
 # Diagnostic snapshot of donor SDK, 32-bit libs, init services, and device_features
 DONOR_SDK="$(grep -m1 '^ro\.build\.version\.sdk=' "$SYS_DIR/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '\r' || echo 37)"
 DONOR_RELEASE="$(grep -m1 '^ro\.build\.version\.release=' "$SYS_DIR/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '\r' || echo 17)"
-DONOR_DEVICE="$(grep -m1 '^ro\.product\.system\.device=' "$SYS_DIR/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '\r' || true)"
-[ -n "$DONOR_DEVICE" ] || DONOR_DEVICE="$(grep -m1 '^ro\.product\.product\.device=' "$PROD_DIR/etc/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '\r' || echo zorn)"
+DONOR_DEVICE="$(basename "$(ls "$PROD_DIR/etc/device_features/"*.xml 2>/dev/null | head -n1)" .xml 2>/dev/null || true)"
+if [ -z "$DONOR_DEVICE" ] || [ "$DONOR_DEVICE" = "*" ]; then
+  DONOR_DEVICE="$(grep -m1 '^ro\.product\.product\.device=' "$PROD_DIR/etc/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '\r' || echo zorn)"
+fi
 echo "=== Donor Identity: Android $DONOR_RELEASE (SDK $DONOR_SDK), device=$DONOR_DEVICE ==="
 echo "  32-bit /system/lib exists: $([ -d "$SYS_DIR/lib" ] && echo YES || echo NO)"
 echo "  zygote binaries: $(ls "$SYS_DIR/bin/app_process"* 2>/dev/null | tr '\n' ' ')"
@@ -170,7 +172,7 @@ while IFS= read -r -d '' datadir; do
     [ -e "$appdir" ] || continue
     bname="$(basename "$appdir")"
     case "$bname" in
-      *FileExplorer*|*Calculator*|*Clock*|*DeskClock*|*Notes*|*Weather*|*Calendar*|*Compass*|*SoundRecorder*|*ScreenRecorder*|*MiShare*|*Security*|*PhoneManager*|*Input*|*Sogou*|*Baidu*)
+      *FileExplorer*|*Calculator*|*Clock*|*DeskClock*|*Notes*|*Weather*|*Calendar*|*Compass*|*SoundRecorder*|*ScreenRecorder*|*MiShare*|*Security*|*PhoneManager*|*MIUIGallery*)
         echo "  [KEEP data-app utility] $appdir"
         ;;
       *)
@@ -186,7 +188,8 @@ rm -rf "$WORK/merged"/verity_key "$SYS_DIR"/verity_key "$PROD_DIR"/verity_key \
        "$WORK/merged"/recovery-from-boot.p "$SYS_DIR"/recovery-from-boot.p "$PROD_DIR"/recovery-from-boot.p 2>/dev/null || true
 find "$PROD_DIR/etc" "$SYSEXT_DIR/etc" "$WORK/merged/mi_ext/etc" -maxdepth 2 -type f -name "audio_policy_configuration*.xml" -print -delete 2>/dev/null || true
 
-# Remove huge offline flagship AI/LLM/NPU models (>30MB) & 4K demo videos
+# Remove huge offline flagship SM8650 AI/LLM/NPU models & 4K demo videos
+rm -rf "$PROD_DIR/ai" "$SYSEXT_DIR/ai" 2>/dev/null || true
 for mdir in "$PROD_DIR" "$SYSEXT_DIR" "$WORK/merged/mi_ext"; do
   [ -d "$mdir" ] || continue
   find "$mdir" -type f -size +30M \
@@ -200,16 +203,16 @@ done
 # Remove FindDevice (crashes/bootloops without Xiaomi mtdservice/TEE!), MiuiCamera (replaced by GrapheneCamera),
 # OLED AOD, NFC/SE wallets, IR blaster, CarWith, heavy telemetry/ads/XiaoAi/bloatware.
 # PRESERVE: MiuiHome, SystemUI, Settings, SecurityCenter (手机管家), FileExplorer (文件管理), MiShare (小米互传),
-#           Contacts/Dialer/Mms, Gallery, Clock, Calculator, Calendar, Notes, Weather, InputMethod (IME)!
+#           Contacts/Dialer/Mms, MIUIGallery, Clock, Calculator, Calendar, Notes, Weather, SogouIME/MiType!
 for pat in "*FindDevice*" "*MiuiCamera*" "*MiuiAod*" "*AOD*" "*MiuiDaemon*" "*Msa*" "*Analytics*" \
-           "*CarWith*" "*MiCar*" "*MiPay*" "*TSMClient*" "*NextPay*" "*Wallet*" "*MiRemote*" \
-           "*MiShop*" "*MiMall*" "*Youpin*" "*GameCenter*" "*MiVideo*" "*MiMusic*" "*Music*" \
-           "*XiaoAi*" "*VoiceAssist*" "*AiAsst*" "*AIGC*" "*HyperAI*" "*Miai*" \
-           "*MiCredit*" "*MiFinance*" "*MiLive*" "*MiDrive*" "*MiReader*" "*Browser*" \
+           "*CarWith*" "*MiCar*" "*MiPay*" "*TSMClient*" "*UPTsmService*" "*NextPay*" "*Wallet*" "*MiRemote*" \
+           "*MiShop*" "*MiMall*" "*Youpin*" "*GameCenter*" "*MiGameService*" "*MiniGameService*" "*MiVideo*" "*MiMusic*" "*MIUIMusic*" \
+           "*XiaoAi*" "*VoiceAssist*" "*VoiceTrigger*" "*AiAsst*" "*MIUIAICR*" "*AIGC*" "*HyperAI*" "*Miai*" \
+           "*MiCredit*" "*MiFinance*" "*MiLive*" "*MiDrive*" "*MiReader*" "*Browser*" "*NewCall*" "*talkback*" \
            "*Taobao*" "*Douyin*" "*Weibo*" "*Meituan*" "*Pinduoduo*" "*Ximalaya*" "*QQ*" "*WeChat*" "*Alipay*" \
            "*HybridAccessory*" "*HybridPlatform*" "*Health*" "*MiFitness*" "*SmartHome*" "*MiHome*" \
            "*MiLink*" "*MiCast*" "*MilinkCast*" "*Miravision*" "*MiuiBugReport*" "*BugReport*" "*Feedback*" \
-           "*PersonalAssistant*" "*ContentExtension*" "*QuickSearchBox*" "*Updater*" "*CloudBackup*" \
+           "*PersonalAssistant*" "*ContentExtension*" "*QuickSearchBox*" "Updater" "*CloudBackup*" \
            "*SuperWallpaper*" "*MiuiExtraPhoto*" "*GalleryEditor*"; do
   find "$SYS_DIR/app" "$SYS_DIR/priv-app" \
        "$SYSEXT_DIR/app" "$SYSEXT_DIR/priv-app" \
@@ -429,13 +432,20 @@ chmod 0755 "$PROD_DIR/app/GrapheneCamera"
 chmod 0644 "$PROD_DIR/app/GrapheneCamera/GrapheneCamera.apk"
 echo "  [PASS] Installed PCHM30 init scripts, fingerprint bridge, audio/fstab/display overrides, GrapheneCamera"
 
-# 6.8 Patch /system_ext/etc/pchm30/FrameworksResTarget.apk (PCHM30 waterdrop LCD cutout)
+# 6.8 Patch /system_ext/etc/pchm30/FrameworksResTarget.apk (PCHM30 waterdrop LCD cutout — idempotent!)
 FRT_APK="$SYSEXT_DIR/etc/pchm30/FrameworksResTarget.apk"
 if [ -f "$FRT_APK" ]; then
-  echo "=== Patching FrameworksResTarget.apk for PCHM30 720x1600 waterdrop LCD ==="
-  python3 - "$FRT_APK" "${FRT_APK%.apk}.unaligned.apk" <<'PY'
+  echo "=== Checking/Patching FrameworksResTarget.apk for PCHM30 720x1600 waterdrop LCD ==="
+  NEED_FRT_SIGN=0
+  python3 - "$FRT_APK" "${FRT_APK%.apk}.unaligned.apk" <<'PY' || NEED_FRT_SIGN=$?
 import struct, sys, zipfile
 apk_path, tmp_apk = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk_path, "r") as zin:
+    arsc0 = zin.read("resources.arsc")
+if b"M -44,0 L -44,54 L 44,54 L 44,0 Z" in arsc0 or "M -44,0 L -44,54 L 44,54 L 44,0 Z".encode("utf-16le") in arsc0:
+    print("  [PASS] FrameworksResTarget.apk already patched for PCHM30 720x1600 waterdrop LCD")
+    sys.exit(0)
+
 def patch_frt_arsc(data):
     ba = bytearray(data)
     old_str = b"M -175,0 L -175,90 L 175,90 L 175,0 Z"
@@ -502,17 +512,22 @@ with zipfile.ZipFile(apk_path, "r") as zin, zipfile.ZipFile(tmp_apk, "w") as zou
         zi.external_attr = info.external_attr
         zout.writestr(zi, raw)
 assert total >= 3
+sys.exit(42)
 PY
-  KEYSTORE="/tmp/pchm30_frt.keystore"
-  keytool -genkeypair -v -keystore "$KEYSTORE" -storepass pchm30frt -keypass pchm30frt \
-    -alias pchm30frt -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PCHM30, O=Android, C=CN" >/dev/null 2>&1
-  zipalign -f -p 4 "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk"
-  apksigner sign --ks "$KEYSTORE" --ks-pass pass:pchm30frt --key-pass pass:pchm30frt \
-    --ks-key-alias pchm30frt --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-    --out "$FRT_APK" "${FRT_APK%.apk}.aligned.apk"
-  rm -f "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk" "${FRT_APK}.idsig" "$KEYSTORE"
-  chmod 0644 "$FRT_APK"
-  echo "  [PASS] Signed patched FrameworksResTarget.apk"
+  if [ "$NEED_FRT_SIGN" -eq 42 ]; then
+    KEYSTORE="/tmp/pchm30_frt.keystore"
+    keytool -genkeypair -v -keystore "$KEYSTORE" -storepass pchm30frt -keypass pchm30frt \
+      -alias pchm30frt -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PCHM30, O=Android, C=CN" >/dev/null 2>&1
+    zipalign -f -p 4 "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk"
+    apksigner sign --ks "$KEYSTORE" --ks-pass pass:pchm30frt --key-pass pass:pchm30frt \
+      --ks-key-alias pchm30frt --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+      --out "$FRT_APK" "${FRT_APK%.apk}.aligned.apk"
+    rm -f "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk" "${FRT_APK}.idsig" "$KEYSTORE"
+    chmod 0644 "$FRT_APK"
+    echo "  [PASS] Signed patched FrameworksResTarget.apk"
+  elif [ "$NEED_FRT_SIGN" -ne 0 ]; then
+    exit "$NEED_FRT_SIGN"
+  fi
 fi
 
 # 6.9 Patch QTI libupdateprof.qti.so (IQspmhal WDT) & libavenhancements.so (setupOmxVpp hardware video SIGSEGV) if present!
