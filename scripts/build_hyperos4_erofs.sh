@@ -455,7 +455,7 @@ err_line_re = re.compile(r'at\s+(\S+\.cil):(\d+)')
 
 for attempt in range(1, 80):
     cmd = [
-        "secilc", "-M", "true", "-G", "-N", "-c", "30",
+        "secilc", "-m", "-M", "true", "-G", "-N", "-c", "30",
         "-o", str(test_bin), "-f", "/dev/null",
         *[str(p) for p in verify_cils],
     ]
