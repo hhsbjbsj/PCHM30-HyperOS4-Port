@@ -422,7 +422,48 @@ for mp in mapping_cils:
     mp.write_text("\n".join(out) + "\n", encoding="utf-8")
     print(f"  [SANITIZE] {mp.parent.parent.parent.name}/{mp.name}: dropped {dropped_lines} lines, pruned {pruned_syms} missing RHS symbols")
 
-# 3. Compile with real secilc (exact Android init flags: -M true -G -N -c 30)!
+# 2b. Deduplicate (genfscon fs "path" ...) rules in system/system_ext/product/genfs CILs against frozen PCHM30 vendor_sepolicy.cil!
+#     In CIL, duplicate (genfscon fs path) across plat/genfs_202504/genfs_202604 and Android 11 vendor_sepolicy.cil
+#     aborts secilc with "Problems processing genfscon rules".
+genfs_re = re.compile(r'^\s*\(genfscon\s+([^\s()]+)\s+"([^"]+)"(?:\s+(-\w))?')
+seen_genfs = set()
+for vp in (vdir / "vendor_sepolicy.cil", vdir / "plat_pub_versioned.cil"):
+    if not vp.is_file():
+        continue
+    for line in vp.read_text(encoding="utf-8", errors="replace").splitlines():
+        gm = genfs_re.match(line)
+        if gm:
+            seen_genfs.add((gm.group(1), gm.group(2), gm.group(3) or ""))
+
+sys_genfs_targets = [
+    sys_dir / "etc/selinux/plat_sepolicy.cil",
+    sys_dir / "etc/selinux/plat_sepolicy_genfs_202404.cil",
+    sys_dir / "etc/selinux/plat_sepolicy_genfs_202504.cil",
+    sys_dir / "etc/selinux/plat_sepolicy_genfs_202604.cil",
+    sysext_dir / "etc/selinux/system_ext_sepolicy.cil",
+    prod_dir / "etc/selinux/product_sepolicy.cil",
+    *mapping_cils,
+]
+for gp in sys_genfs_targets:
+    if not gp.is_file():
+        continue
+    out, g_dedup = [], 0
+    for line in gp.read_text(encoding="utf-8", errors="replace").splitlines():
+        gm = genfs_re.match(line)
+        if gm:
+            key = (gm.group(1), gm.group(2), gm.group(3) or "")
+            key_nof = (gm.group(1), gm.group(2), "")
+            if key in seen_genfs or key_nof in seen_genfs:
+                out.append(f"; [PCHM30-DEDUP-GENFSCON] {line}")
+                g_dedup += 1
+                continue
+            seen_genfs.add(key)
+        out.append(line)
+    if g_dedup:
+        gp.write_text("\n".join(out) + "\n", encoding="utf-8")
+        print(f"  [GENFSCON-DEDUP] Commented {g_dedup} colliding genfscon rules in {gp.name}")
+
+# 3. Compile with real secilc (exact Android init flags: -m -M true -G -N -c 30)!
 #    Ubuntu 24.04 libsepol 3.5 doesn't yet recognize Android 17's new 'nlmsg' allowx/neverallowx kind,
 #    so for host verification ONLY we mirror base CILs to a temp dir with nlmsg allowx/neverallowx lines
 #    commented out (real donor CILs inside /system remain 100% untouched for Android 17's native /system/bin/secilc!).
@@ -455,7 +496,7 @@ err_line_re = re.compile(r'at\s+(\S+\.cil):(\d+)')
 
 for attempt in range(1, 80):
     cmd = [
-        "secilc", "-m", "-M", "true", "-G", "-N", "-c", "30",
+        "secilc", "-m", "-M", "true", "-G", "-N", "-c", "30", "-v",
         "-o", str(test_bin), "-f", "/dev/null",
         *[str(p) for p in verify_cils],
     ]
