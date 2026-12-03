@@ -610,11 +610,21 @@ for nbrc in "$SYS_DIR/etc/init"/netbpfload*.rc "$SYSEXT_DIR/etc/init"/netbpfload
     sed -i 's/^\([[:space:]]*reboot_on_failure\)/# [PCHM30] \1/g' "$nbrc"
 done
 
-# 6.6 Disable incompatible non-Xiaomi / AIDL-only init services (loc_sys_service, finddevice, mtdservice, mi_thermald)
+# 6.6 Disable incompatible non-Xiaomi / SM8650 / Kernel-6.x / AIDL-only init services
+# CRITICAL: qseelogd triggers an instant CPU SError kernel panic on SM6125 at t=20.7s!
+rm -f "$SYSEXT_DIR/bin/qseelogd" "$SYS_DIR/bin/qseelogd" 2>/dev/null || true
 python3 - "$SYS_DIR/etc/init" "$SYSEXT_DIR/etc/init" "$PROD_DIR/etc/init" <<'PY'
 import re, sys
 from pathlib import Path
-bad_services = ("loc_sys_service", "finddevice", "mtdservice", "mi_thermald", "misight", "mqsasd")
+bad_services = (
+    "qseelogd", "loc_sys_service", "finddevice", "mtdservice", "mi_thermald",
+    "misight", "mqsasd", "secureboot", "gptresize", "checknv", "offline.log",
+    "dmadio", "midfs", "milletmonitor", "miuitcptracker", "nativedebug",
+    "cammsger", "cameraopt", "dumpaudiobinder", "hyper_bpfloader", "bpf_service",
+    "scx_daemon", "f2fs.dfc", "memory.fbo", "memory.swap", "mi-32bit-trans",
+    "mipatch_engine", "miupdater", "miuserfs", "qsguard", "qspa_system",
+    "perfobserve", "hypsys_system", "native.hang",
+)
 for d in sys.argv[1:]:
     p = Path(d)
     if not p.is_dir(): continue
@@ -625,6 +635,11 @@ for d in sys.argv[1:]:
             lines = txt.splitlines()
             out, changed = [], False
             for l in lines:
+                s = l.strip()
+                if s.startswith("start ") or s.startswith("restart "):
+                    out.append("# [PCHM30-DISABLED] " + l)
+                    changed = True
+                    continue
                 out.append(l)
                 if re.match(r"^\s*service\s+\S+", l):
                     out.append("    disabled")
@@ -967,7 +982,14 @@ strip_prefixes = (
     "ro.vendor.api_level",
     "ro.product.first_api_level",
     "ro.vendor.gpu.available_frequencies",
+    "ro.bpf.kver_override",
+    "ro.dalvik.vm.enable_uffd_gc",
+    "persist.sys.fuse.passthrough.enable",
     "ro.sf.lcd_density",
+    "ro.adb.secure",
+    "ro.secure",
+    "ro.debuggable",
+    "ro.control_privapp_permissions",
     "ro.miui.notch",
     "ro.display.underscreen.",
     "persist.vendor.display.",
@@ -995,38 +1017,46 @@ def patch_prop(path, overrides=None, strips=()):
             out.append(f"{k}={v}")
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
-for bp in [
-    sys_dir / "build.prop",
-    sysext_dir / "etc/build.prop",
-    prod_dir / "etc/build.prop",
-    root / "mi_ext/build.prop",
-]:
+for bp in sorted(root.rglob("build.prop")):
     patch_prop(bp, strips=strip_prefixes)
+
+# CRITICAL Android 17 on Linux 4.14 + Early Root ADB properties MUST live in /system/build.prop!
+sys_overrides = {
+    "ro.bpf.kver_override": "5.15.148",
+    "ro.dalvik.vm.enable_uffd_gc": "false",
+    "persist.sys.fuse.passthrough.enable": "true",
+    "ro.sf.lcd_density": "280",
+    "persist.sys.display.density": "280",
+    "debug.sf.auto_latch_unsignaled": "1",
+    "ro.debuggable": "1",
+    "ro.secure": "0",
+    "ro.adb.secure": "0",
+    "persist.service.adb.enable": "1",
+    "persist.service.debuggable": "1",
+    "persist.adb.notify": "0",
+    "persist.sys.usb.config": "mtp,adb",
+    "persist.sys.disable_rescue": "true",
+    "ro.control_privapp_permissions": "log",
+    "persist.traced.enable": "0",
+    "persist.sys.midasd.enable": "0",
+    "debug.stagefright.omx_default_rank": "0",
+}
+patch_prop(sys_dir / "build.prop", overrides=sys_overrides)
 
 prod_prop = prod_dir / "etc/build.prop"
 prod_overrides = {
-    "ro.sf.lcd_density": "280",
-    "persist.sys.display.density": "280",
     "ro.miui.region": "CN",
     "ro.miui.cust_variant": "cn",
     "ro.product.marketname": "OPPO A11x (HyperOS)",
     "ro.product.odm.marketname": "OPPO A11x",
     "ro.product.mod_device": donor_dev,
-    "persist.traced.enable": "0",
-    "persist.sys.midasd.enable": "0",
     "persist.sys.miui_optimization": "true",
     "persist.sys.power.default.powermode": "middle",
-    "debug.stagefright.omx_default_rank": "0",
-    "persist.sys.usb.config": "adb",
-    "ro.adb.secure": "0",
-    "ro.secure": "0",
-    "ro.debuggable": "1",
-    # Disable HyperOS AOD / OLED-only color modes / virtual face hal spam
     "ro.vendor.aod.support": "false",
     "ro.miui.support_super_wallpaper": "false",
 }
 patch_prop(prod_prop, overrides=prod_overrides)
-print(f"  [PASS] Patched build.prop files (LCD 280 DPI, CN region, PCHM30 power/media/ADB overrides)")
+print(f"  [PASS] Patched system & product build.prop (BPF 5.15.148, uffd_gc=false, LCD 280 DPI, early ADB, CN region)")
 PY
 
 # Symlink /system/etc/firmware/tp -> /odm/firmware/tp for PCHM30 NT36525B touch firmware
