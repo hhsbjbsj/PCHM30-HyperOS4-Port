@@ -711,17 +711,106 @@ chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$
            "$SYSEXT_DIR/etc/vintf/manifest/pchm30-fingerprint-bridge.xml"
 chmod 0755 "$SYSEXT_DIR/bin/hw/pchm30-fingerprint-bridge"
 
-# Declare PCHM30 hardware fingerprint feature + satisfy TeleService required uses-library (continuity_sdk_app)
+# Build real continuity_sdk_app.jar + libmicontinuity_sdk.so from donor LyraSdkSpp.apk!
+# CRITICAL: Donor LyraSdkSpp.apk (from 64-bit-only zorn) declares android:multiArch="true" with arm64-v8a-only .so,
+# so 32+64-bit PCHM30 PackageManager rejects it at boot -> TeleService (com.android.phone) crashes with
+# NoClassDefFoundError: com.xiaomi.continuity.networking.NetworkingManager -> Baseband Unknown & Blank IMEI!
+LYRA_APK="$PROD_DIR/app/LyraSdkSpp/LyraSdkSpp.apk"
+if [ -f "$LYRA_APK" ]; then
+  python3 - "$LYRA_APK" "$SYSEXT_DIR/framework/continuity_sdk_app.jar" "$SYSEXT_DIR/lib64/libmicontinuity_sdk.so" "$SYS_DIR/lib64/libmicontinuity_sdk.so" <<'PY'
+import sys, zipfile
+from pathlib import Path
+apk_p, jar_p, so1_p, so2_p = map(Path, sys.argv[1:5])
+jar_p.parent.mkdir(parents=True, exist_ok=True)
+so1_p.parent.mkdir(parents=True, exist_ok=True)
+so2_p.parent.mkdir(parents=True, exist_ok=True)
+with zipfile.ZipFile(apk_p, "r") as zin:
+    dex_names = sorted(n for n in zin.namelist() if n.endswith(".dex") and "/" not in n)
+    assert dex_names, f"[FATAL] No classes*.dex in {apk_p}"
+    with zipfile.ZipFile(jar_p, "w", compression=zipfile.ZIP_STORED) as zout:
+        for dn in dex_names:
+            zi = zipfile.ZipInfo(dn, date_time=(2009, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_STORED
+            zout.writestr(zi, zin.read(dn))
+    so_entry = "lib/arm64-v8a/libmicontinuity_sdk.so"
+    assert so_entry in zin.namelist(), f"[FATAL] Missing {so_entry} in {apk_p}"
+    so_bytes = zin.read(so_entry)
+    so1_p.write_bytes(so_bytes)
+    so2_p.write_bytes(so_bytes)
+print(f"  [PASS] Extracted real continuity_sdk_app.jar ({dex_names}, {jar_p.stat().st_size:,} B) + libmicontinuity_sdk.so ({len(so_bytes):,} B)")
+PY
+  chmod 0644 "$SYSEXT_DIR/framework/continuity_sdk_app.jar" "$SYSEXT_DIR/lib64/libmicontinuity_sdk.so" "$SYS_DIR/lib64/libmicontinuity_sdk.so"
+  printf 'libmicontinuity_sdk.so\n' > "$SYSEXT_DIR/etc/public.libraries-pchm30.txt"
+  chmod 0644 "$SYSEXT_DIR/etc/public.libraries-pchm30.txt"
+  rm -rf "$PROD_DIR/app/LyraSdkSpp"
+fi
+
+# Declare PCHM30 hardware fingerprint feature + real continuity_sdk_app.jar for TeleService (fixes Baseband/IMEI!)
 mkdir -p "$SYSEXT_DIR/etc/permissions"
 cat > "$SYSEXT_DIR/etc/permissions/pchm30-hyperos-compat.xml" <<'EOF_PERM'
 <?xml version="1.0" encoding="utf-8"?>
 <permissions>
     <feature name="android.hardware.fingerprint" />
-    <library name="continuity_sdk_app" file="/product/framework/miui-uninstall-empty.jar" />
+    <library name="continuity_sdk_app" file="/system_ext/framework/continuity_sdk_app.jar" />
 </permissions>
 EOF_PERM
 chmod 0644 "$SYSEXT_DIR/etc/permissions/pchm30-hyperos-compat.xml"
-echo "  [PASS] Installed pchm30-hyperos-compat.xml (android.hardware.fingerprint + continuity_sdk_app for TeleService)"
+echo "  [PASS] Installed pchm30-hyperos-compat.xml (android.hardware.fingerprint + real continuity_sdk_app.jar for TeleService)"
+
+# Build static RRO Pchm30BiometricOverlay.apk declaring config_biometric_sensors = ["0:2:15"]
+# so Android 17 AuthService registers HIDL android.hardware.biometrics.fingerprint@2.1::IBiometricsFingerprint/default (pchm30-fingerprint-bridge)!
+echo "=== Building /product/overlay/Pchm30BiometricOverlay.apk (HIDL 2.1 rear fingerprint sensor 0:2:15) ==="
+BIO_OV="$WORK/pchm30_bio_overlay"
+rm -rf "$BIO_OV" && mkdir -p "$BIO_OV/res/values" "$PROD_DIR/overlay"
+cat > "$BIO_OV/AndroidManifest.xml" <<'EOF_BIO_M'
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.pchm30.overlay.biometrics">
+    <application android:hasCode="false" />
+    <overlay
+        android:targetPackage="android"
+        android:isStatic="true"
+        android:priority="999" />
+</manifest>
+EOF_BIO_M
+cat > "$BIO_OV/res/values/arrays.xml" <<'EOF_BIO_R'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="config_biometric_sensors">
+        <item>0:2:15</item>
+    </string-array>
+</resources>
+EOF_BIO_R
+aapt2 compile --dir "$BIO_OV/res" -o "$BIO_OV/res.zip"
+LINKED_BIO=0
+for fw_cand in "/usr/share/android-framework-res/framework-res.apk" "$SYS_DIR/framework/framework-res.apk"; do
+  [ -f "$fw_cand" ] || continue
+  echo "  Trying aapt2 link with: $fw_cand"
+  if aapt2 link \
+    -I "$fw_cand" \
+    --manifest "$BIO_OV/AndroidManifest.xml" \
+    --min-sdk-version 30 \
+    --target-sdk-version 37 \
+    -0 arsc \
+    -o "$BIO_OV/unsigned.apk" \
+    "$BIO_OV/res.zip"; then
+    LINKED_BIO=1
+    break
+  fi
+done
+[ "$LINKED_BIO" -eq 1 ] || { echo "[FATAL] Failed to link Pchm30BiometricOverlay.apk"; exit 1; }
+zipalign -f -p 4 "$BIO_OV/unsigned.apk" "$BIO_OV/aligned.apk"
+BIO_KS="/tmp/pchm30_bio.keystore"
+rm -f "$BIO_KS"
+keytool -genkeypair -v -keystore "$BIO_KS" -storepass pchm30bio -keypass pchm30bio \
+  -alias pchm30bio -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PCHM30Bio, O=Android, C=CN" >/dev/null 2>&1
+apksigner sign --ks "$BIO_KS" --ks-pass pass:pchm30bio --key-pass pass:pchm30bio \
+  --ks-key-alias pchm30bio --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --out "$PROD_DIR/overlay/Pchm30BiometricOverlay.apk" "$BIO_OV/aligned.apk"
+rm -rf "$BIO_OV" "$BIO_KS" "$PROD_DIR/overlay/Pchm30BiometricOverlay.apk.idsig"
+chmod 0644 "$PROD_DIR/overlay/Pchm30BiometricOverlay.apk"
+ls -lh "$PROD_DIR/overlay/Pchm30BiometricOverlay.apk"
+echo "  [PASS] Built and signed Pchm30BiometricOverlay.apk (config_biometric_sensors=0:2:15)"
 
 mkdir -p "$PROD_DIR/app/GrapheneCamera"
 cp -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" "$PROD_DIR/app/GrapheneCamera/GrapheneCamera.apk"
@@ -971,6 +1060,7 @@ def adapt_xml(txt):
         txt = re.sub(rf'(<bool\s+name="{k}"\s*>)[^<]*(</bool>)', r'\g<1>false\g<2>', txt)
     txt = re.sub(r'(<integer\s+name="battery_capacity"\s*>)[^<]*(</integer>)', r'\g<1>5000\g<2>', txt)
     txt = re.sub(r'(<integer\s+name="defaultFps"\s*>)[^<]*(</integer>)', r'\g<1>60\g<2>', txt)
+    txt = re.sub(r'(<integer\s+name="fod_solution"\s*>)[^<]*(</integer>)', r'\g<1>0\g<2>', txt)
     txt = re.sub(r'(<integer-array\s+name="fpsList"\s*>).*?(</integer-array>)', r'\g<1>\n        <item>60</item>\n    \g<2>', txt, flags=re.S)
     return txt
 
