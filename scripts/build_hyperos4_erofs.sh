@@ -253,6 +253,34 @@ done
 rm -f "$PROD_DIR/overlay/DevicesAndroidOverlay.apk" "$SYSEXT_DIR/overlay/DevicesAndroidOverlay.apk" 2>/dev/null || true
 echo "  [PASS] Removed donor DevicesAndroidOverlay.apk (161px punch-hole) so PCHM30 54px waterdrop LCD wins"
 
+# Remove donor SM8650 com.qualcomm.location (IZat AIDL client crashes every 0.5s without SM8650 loc_sys_service; AOSP GnssLocationProvider uses PCHM30 vendor gnss@2.1 natively!)
+rm -rf "$SYSEXT_DIR/priv-app/com.qualcomm.location" "$PROD_DIR/priv-app/com.qualcomm.location" 2>/dev/null || true
+echo "  [PASS] Removed incompatible SM8650 com.qualcomm.location crash-loop (native vendor gnss@2.1 GPS preserved)"
+
+# Replace donor zorn OLED 3200-nit displayconfig (min 0.000854597 -> blacks out PCHM30 LCD!) with PCHM30 LCD displayconfig (min 0.025 -> ~51/2047)
+rm -f "$PROD_DIR/etc/displayconfig"/display_id_*.xml 2>/dev/null || true
+mkdir -p "$PROD_DIR/etc/displayconfig"
+cat > "$PROD_DIR/etc/displayconfig/display_id_4630946381280609153.xml" <<'EOF_DC'
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<displayConfiguration>
+    <screenBrightnessMap>
+        <point>
+            <value>0.025</value>
+            <nits>12.0</nits>
+        </point>
+        <point>
+            <value>1.0</value>
+            <nits>480.0</nits>
+        </point>
+    </screenBrightnessMap>
+    <highBrightnessMode enabled="false" />
+    <ambientLightHorizonLong>3000</ambientLightHorizonLong>
+    <ambientLightHorizonShort>1000</ambientLightHorizonShort>
+</displayConfiguration>
+EOF_DC
+chmod 0644 "$PROD_DIR/etc/displayconfig/display_id_4630946381280609153.xml"
+echo "  [PASS] Installed PCHM30 LCD display_id_4630946381280609153.xml (min backlight 0.025, HBM disabled)"
+
 echo "=== Top 25 largest dirs after debloat ==="
 du -sm "$PROD_DIR"/app/* "$PROD_DIR"/priv-app/* "$SYSEXT_DIR"/app/* "$SYSEXT_DIR"/priv-app/* "$SYS_DIR"/app/* "$SYS_DIR"/priv-app/* 2>/dev/null \
   | sort -nr | head -n 25 || true
@@ -783,7 +811,7 @@ cat > "$BIO_OV/AndroidManifest.xml" <<'EOF_BIO_M'
     <overlay
         android:targetPackage="android"
         android:isStatic="true"
-        android:priority="999" />
+        android:priority="9999" />
 </manifest>
 EOF_BIO_M
 cat > "$BIO_OV/res/values/arrays.xml" <<'EOF_BIO_R'
@@ -792,12 +820,12 @@ cat > "$BIO_OV/res/values/arrays.xml" <<'EOF_BIO_R'
     <string-array name="config_biometric_sensors">
         <item>0:2:15</item>
     </string-array>
-    <!-- PCHM30 LCD minimum backlight floor: donor zorn 4096-level OLED min float (~0.00024) rounds to 0 (pitch black!) on PCHM30 LCD -->
-    <integer name="config_screenBrightnessSettingMinimum">10</integer>
-    <integer name="config_screenBrightnessDim">10</integer>
-    <integer name="config_screenBrightnessDark">10</integer>
-    <item name="config_screenBrightnessSettingMinimumFloat" format="float" type="dimen">0.04</item>
-    <item name="config_screenBrightnessDimFloat" format="float" type="dimen">0.04</item>
+    <!-- PCHM30 LCD minimum backlight floor (priority 9999 beats AospFrameworkResOverlay priority 1000!) -->
+    <integer name="config_screenBrightnessSettingMinimum">7</integer>
+    <integer name="config_screenBrightnessDim">7</integer>
+    <integer name="config_screenBrightnessDark">7</integer>
+    <item name="config_screenBrightnessSettingMinimumFloat" format="float" type="dimen">0.025</item>
+    <item name="config_screenBrightnessDimFloat" format="float" type="dimen">0.025</item>
 </resources>
 EOF_BIO_R
 aapt2 compile --dir "$BIO_OV/res" -o "$BIO_OV/res.zip"
