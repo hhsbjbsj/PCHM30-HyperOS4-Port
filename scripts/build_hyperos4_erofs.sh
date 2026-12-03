@@ -497,8 +497,9 @@ for gp in sys_genfs_targets:
         gp.write_text("\n".join(out) + "\n", encoding="utf-8")
         print(f"  [GENFSCON-DEDUP] Commented {g_dedup} colliding genfscon rules in {gp.name}")
 
-# 2c. Append SELinux Enforcing rules allowing pchm30-fingerprint-bridge (hal_fingerprint_default)
-#     to talk over hwbinder to frozen OPPO Android 11 vendor.oplus.hardware.biometrics.fingerprint@2.1 (hal_fingerprint_oppo)!
+# 2c. Append SELinux Enforcing rules allowing:
+#     - pchm30-fingerprint-bridge (hal_fingerprint_default) <-> frozen OPPO Android 11 hal_fingerprint_oppo
+#     - Settings (system_app) to access logpersistd_logging_prop & logd_prop in Developer Options (fixes crash when ro.debuggable=1!)
 se_map = sysext_dir / "etc/selinux/mapping/30.0.cil"
 if se_map.is_file():
     fp_rules = """
@@ -508,11 +509,17 @@ if se_map.is_file():
 (allow hal_fingerprint_oppo hal_fingerprint_default (binder (call transfer)))
 (allow hal_fingerprint_default hal_fingerprint_oppo (fd (use)))
 (allow hal_fingerprint_oppo hal_fingerprint_default (fd (use)))
+
+; [PCHM30-ENFORCING-DEVOPT] Allow Settings (system_app) to read/set logpersistd_logging_prop & logd_prop in Developer Options
+(allow system_app logpersistd_logging_prop (file (read getattr map open)))
+(allow system_app logpersistd_logging_prop (property_service (set)))
+(allow system_app logd_prop (file (read getattr map open)))
+(allow system_app logd_prop (property_service (set)))
 """
     cur = se_map.read_text(encoding="utf-8", errors="replace")
     if "PCHM30-ENFORCING-FP-BRIDGE" not in cur:
         se_map.write_text(cur + "\n" + fp_rules, encoding="utf-8")
-        print("  [PASS] Added SELinux Enforcing hwbinder bridge rules for hal_fingerprint_default <-> hal_fingerprint_oppo")
+        print("  [PASS] Added SELinux Enforcing rules for fingerprint bridge + Developer Options (logpersistd_logging_prop)")
 
 # 3. Compile with real secilc (exact Android init flags: -m -M true -G -N -c 30)!
 #    Ubuntu 24.04 libsepol 3.5 doesn't yet recognize Android 17's new 'nlmsg' allowx/neverallowx kind,
@@ -639,6 +646,14 @@ for imp in "/vendor/ueventd.rc" "/odm/ueventd.rc"; do
   grep -Eq "^[[:space:]]*import[[:space:]]+${imp}[[:space:]]*$" "$UEVENTD_RC" || \
     printf '\nimport %s\n' "$imp" >> "$UEVENTD_RC"
 done
+
+# 6.4b Fix Xiaomi init.usb.configfs.rc MTP trigger gated on Xiaomi-only ro.boot.ramdump=disable!
+# On OPPO A11x (PCHM30) bootloader, ro.boot.ramdump is unset, causing MTP/MTP+ADB to time out and bounce back to Charging after 1s!
+USB_RC="$SYS_DIR/etc/init/hw/init.usb.configfs.rc"
+if [ -f "$USB_RC" ] && grep -q 'property:ro\.boot\.ramdump=disable' "$USB_RC"; then
+  sed -i 's/ && property:ro\.boot\.ramdump=disable//g' "$USB_RC"
+  echo "  [PASS] Removed Xiaomi-only ro.boot.ramdump=disable gate from init.usb.configfs.rc (fixes USB MTP file transfer!)"
+fi
 
 # 6.5 Strip cpuset_v2_mode from cgroups.json & disarm netbpfload reboot_on_failure
 for cg in "$SYS_DIR/etc/cgroups.json" "$SYSEXT_DIR/etc/cgroups.json"; do
@@ -1167,6 +1182,13 @@ strip_prefixes = (
     "ro.miui.affinity.sfre",
     "ro.miui.affinity.sfui",
     "ro.surface_flinger.use_content_detection_for_refresh_rate",
+    "ro.surface_flinger.supports_background_blur",
+    "persist.sys.background_blur_supported",
+    "persist.sys.background_blur_status_default",
+    "persist.sys.advanced_visual_release",
+    "persist.sys.computilityV2.devicelevel",
+    "persist.sys.computilityV2.gpulevel",
+    "persist.sys.computility.gpulevel",
     "ro.display.underscreen.",
     "persist.vendor.display.",
     "ro.vendor.display.ad",
@@ -1205,6 +1227,7 @@ sys_overrides = {
     "persist.sys.display.density": "280",
     "debug.sf.auto_latch_unsignaled": "1",
     "ro.surface_flinger.use_content_detection_for_refresh_rate": "false",
+    "ro.surface_flinger.supports_background_blur": "0",
     "ro.debuggable": "1",
     "ro.secure": "0",
     "ro.adb.secure": "0",
@@ -1261,10 +1284,17 @@ prod_overrides.update({
     "persist.sys.miui_optimization": "true",
     "persist.sys.power.default.powermode": "middle",
     # SM6125 (Snapdragon 665) real Kryo 260 Gold big cores are cpu4-7 (donor SM8650 used 2-7/2-6)
+    # Calibrate visual/GPU tier for Adreno 610 (disable flagship SM8650 multi-pass Control Center Gaussian blur so shade & animations stay locked 60fps!)
     "persist.sys.miui_animator_sched.bigcores": "4-7",
     "persist.sys.miui_animator_sched.big_prime_cores": "4-7",
     "ro.miui.affinity.sfre": "4-7",
     "ro.miui.affinity.sfui": "4-7",
+    "persist.sys.background_blur_supported": "false",
+    "persist.sys.background_blur_status_default": "false",
+    "persist.sys.advanced_visual_release": "2",
+    "persist.sys.computilityV2.devicelevel": "1",
+    "persist.sys.computilityV2.gpulevel": "1",
+    "persist.sys.computility.gpulevel": "2",
     "ro.vendor.aod.support": "false",
     "ro.miui.support_super_wallpaper": "false",
 })
