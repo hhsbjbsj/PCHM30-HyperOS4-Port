@@ -425,7 +425,7 @@ for mp in mapping_cils:
 # 2b. Deduplicate (genfscon fs "path" ...) rules in system/system_ext/product/genfs CILs against frozen PCHM30 vendor_sepolicy.cil!
 #     In CIL, duplicate (genfscon fs path) across plat/genfs_202504/genfs_202604 and Android 11 vendor_sepolicy.cil
 #     aborts secilc with "Problems processing genfscon rules".
-genfs_re = re.compile(r'^\s*\(genfscon\s+([^\s()]+)\s+"([^"]+)"(?:\s+(-\w))?')
+genfs_re = re.compile(r'^\s*\(genfscon\s+([^\s()]+)\s+"?([^"\s()]+)"?(?:\s+(file|dir|char|block|pipe|sock|symlink|-\w))?\s+\(')
 seen_genfs = set()
 for vp in (vdir / "vendor_sepolicy.cil", vdir / "plat_pub_versioned.cil"):
     if not vp.is_file():
@@ -434,6 +434,7 @@ for vp in (vdir / "vendor_sepolicy.cil", vdir / "plat_pub_versioned.cil"):
         gm = genfs_re.match(line)
         if gm:
             seen_genfs.add((gm.group(1), gm.group(2), gm.group(3) or ""))
+print(f"  [GENFSCON] Indexed {len(seen_genfs)} vendor genfscon rules")
 
 sys_genfs_targets = [
     sys_dir / "etc/selinux/plat_sepolicy.cil",
