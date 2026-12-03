@@ -755,8 +755,6 @@ with zipfile.ZipFile(apk_p, "r") as zin:
 print(f"  [PASS] Extracted real continuity_sdk_app.jar ({dex_names}, {jar_p.stat().st_size:,} B) + libmicontinuity_sdk.so ({len(so_bytes):,} B)")
 PY
   chmod 0644 "$SYSEXT_DIR/framework/continuity_sdk_app.jar" "$SYSEXT_DIR/lib64/libmicontinuity_sdk.so" "$SYS_DIR/lib64/libmicontinuity_sdk.so"
-  printf 'libmicontinuity_sdk.so\n' > "$SYSEXT_DIR/etc/public.libraries-pchm30.txt"
-  chmod 0644 "$SYSEXT_DIR/etc/public.libraries-pchm30.txt"
   rm -rf "$PROD_DIR/app/LyraSdkSpp"
 fi
 
