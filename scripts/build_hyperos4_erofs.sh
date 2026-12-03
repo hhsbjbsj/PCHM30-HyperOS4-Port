@@ -432,54 +432,52 @@ chmod 0755 "$PROD_DIR/app/GrapheneCamera"
 chmod 0644 "$PROD_DIR/app/GrapheneCamera/GrapheneCamera.apk"
 echo "  [PASS] Installed PCHM30 init scripts, fingerprint bridge, audio/fstab/display overrides, GrapheneCamera"
 
-# 6.8 Patch /system_ext/etc/pchm30/FrameworksResTarget.apk (PCHM30 waterdrop LCD cutout — idempotent!)
+# 6.8 Patch /system_ext/etc/pchm30/FrameworksResTarget.apk (PCHM30 waterdrop LCD cutout — verbatim proven patch!)
 FRT_APK="$SYSEXT_DIR/etc/pchm30/FrameworksResTarget.apk"
 if [ -f "$FRT_APK" ]; then
-  echo "=== Checking/Patching FrameworksResTarget.apk for PCHM30 720x1600 waterdrop LCD ==="
-  NEED_FRT_SIGN=0
-  python3 - "$FRT_APK" "${FRT_APK%.apk}.unaligned.apk" <<'PY' || NEED_FRT_SIGN=$?
+  echo "=== Patching /system_ext/etc/pchm30/FrameworksResTarget.apk (PCHM30 waterdrop LCD cutout) ==="
+  python3 - "$FRT_APK" "${FRT_APK%.apk}.unaligned.apk" <<'PY'
 import struct, sys, zipfile
-apk_path, tmp_apk = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(apk_path, "r") as zin:
-    arsc0 = zin.read("resources.arsc")
-if b"M -44,0 L -44,54 L 44,54 L 44,0 Z" in arsc0 or "M -44,0 L -44,54 L 44,54 L 44,0 Z".encode("utf-16le") in arsc0:
-    print("  [PASS] FrameworksResTarget.apk already patched for PCHM30 720x1600 waterdrop LCD")
-    sys.exit(0)
+from pathlib import Path
 
-def patch_frt_arsc(data):
-    ba = bytearray(data)
-    old_str = b"M -175,0 L -175,90 L 175,90 L 175,0 Z"
-    new_str = b"M -44,0 L -44,54 L 44,54 L 44,0 Z    "
+apk_path, tmp_apk = Path(sys.argv[1]), Path(sys.argv[2])
+old_cutout = b"M 0,0 L -175, 0 L -164.9859, 50.0 C -163.0157, 55.25359834575 -153.6857, 80.0 -122.2, 80.0 L 122.2, 80.0 C 153.6857, 80.0 163.0157, 55.25359834575 164.9859, 50.0 L 175, 0 Z"
+new_cutout = b"M -44,0 L -44,54 L 44,54 L 44,0 Z".ljust(len(old_cutout), b" ")
+assert len(new_cutout) == len(old_cutout)
+
+def patch_frt_arsc(d: bytes) -> tuple[bytes, int]:
+    ba = bytearray(d)
     patched = 0
-    for needle, repl in [(old_str, new_str), (old_str.decode().encode("utf-16le"), new_str.decode().encode("utf-16le"))]:
-        idx = 0
-        while True:
-            i = ba.find(needle, idx)
-            if i < 0: break
-            ba[i:i+len(repl)] = repl; patched += 1; idx = i + len(repl)
+    idx = ba.find(old_cutout)
+    assert idx != -1, "[FATAL] Cannot locate Qualcomm 350px cutout string in FrameworksResTarget.apk"
+    ba[idx:idx + len(old_cutout)] = new_cutout
+    print(f"  [PASS] Replaced 350px fake notch with PCHM30 waterdrop cutout @ arsc 0x{idx:x}")
+    patched += 1
+
     def read_str_pool(buf, off):
-        _, hsz, _, scnt, _, flags, sstart, _ = struct.unpack_from("<HHIIIIII", buf, off)
+        _, hsz, sz, scnt, _, flags, sstart, _ = struct.unpack_from("<HHIIIIII", buf, off)
         utf8 = bool(flags & (1 << 8))
-        offs = struct.unpack_from(f"<{scnt}I", buf, off + hsz)
         out = []
-        for rel in offs:
-            so = off + sstart + rel
+        for i in range(scnt):
+            so = off + sstart + struct.unpack_from("<I", buf, off + hsz + i * 4)[0]
             if utf8:
                 b = buf[so]; so += 1
                 if b & 0x80: so += 1
                 b2 = buf[so]; so += 1
                 if b2 & 0x80: b2 = ((b2 & 0x7f) << 8) | buf[so]; so += 1
-                out.append(bytes(buf[so:so+b2]).decode("utf-8", "replace"))
+                out.append(bytes(buf[so:so + b2]).decode("utf-8", "replace"))
             else:
                 l = struct.unpack_from("<H", buf, so)[0]; so += 2
                 if l & 0x8000: l = ((l & 0x7fff) << 16) | struct.unpack_from("<H", buf, so)[0]; so += 2
-                out.append(bytes(buf[so:so+l*2]).decode("utf-16le", "replace"))
+                out.append(bytes(buf[so:so + l * 2]).decode("utf-16le", "replace"))
         return out
+
     pos = 12
     while pos + 8 <= len(ba):
         ctype, chsz, csz = struct.unpack_from("<HHI", ba, pos)
         if ctype == 0x0200:
-            ppos, ts, ks = pos + chsz, None, None
+            ppos = pos + chsz
+            ts, ks = None, None
             while ppos + 8 <= pos + csz:
                 pt, ph, ps = struct.unpack_from("<HHI", ba, ppos)
                 if pt == 0x0001:
@@ -487,7 +485,7 @@ def patch_frt_arsc(data):
                     if ts is None: ts = sp
                     else: ks = sp
                 elif pt == 0x0201:
-                    _, _, _, ecnt, estart = struct.unpack_from("<BBHII", ba, ppos + 8)
+                    tid, tflags, res, ecnt, estart = struct.unpack_from("<BBHII", ba, ppos + 8)
                     for ei in range(ecnt):
                         eoff = struct.unpack_from("<I", ba, ppos + ph + ei * 4)[0]
                         if eoff == 0xffffffff: continue
@@ -495,39 +493,76 @@ def patch_frt_arsc(data):
                         esz, eflags, kidx = struct.unpack_from("<HHI", ba, ep)
                         kn = ks[kidx] if ks and kidx < len(ks) else ""
                         if not (eflags & 1) and kn in ("config_fillMainBuiltInDisplayCutout", "config_dozeAlwaysOnDisplayAvailable"):
-                            _, _, vtype, _ = struct.unpack_from("<HBBI", ba, ep + esz)
+                            _, _, vtype, old_v = struct.unpack_from("<HBBI", ba, ep + esz)
                             if vtype == 0x12:
-                                struct.pack_into("<I", ba, ep + esz + 4, 0x00000000); patched += 1
+                                struct.pack_into("<I", ba, ep + esz + 4, 0x00000000)
+                                print(f"  [PASS] Patched {kn}: 0x{old_v:08x} -> 0x00000000 (false)")
+                                patched += 1
                 ppos += ps
         pos += csz
     return bytes(ba), patched
+
 total = 0
 with zipfile.ZipFile(apk_path, "r") as zin, zipfile.ZipFile(tmp_apk, "w") as zout:
     for info in zin.infolist():
-        if info.filename.startswith("META-INF/"): continue
+        if info.filename.startswith("META-INF/"):
+            continue
         raw = zin.read(info.filename)
-        if info.filename == "resources.arsc": raw, n = patch_frt_arsc(raw); total += n
+        if info.filename == "resources.arsc":
+            raw, n = patch_frt_arsc(raw)
+            total += n
         zi = zipfile.ZipInfo(info.filename, date_time=(2009, 1, 1, 0, 0, 0))
         zi.compress_type = zipfile.ZIP_STORED if info.filename == "resources.arsc" else info.compress_type
         zi.external_attr = info.external_attr
         zout.writestr(zi, raw)
-assert total >= 3
-sys.exit(42)
+
+assert total >= 3, f"[FATAL] Expected >=3 patches in FrameworksResTarget.apk, got {total}"
 PY
-  if [ "$NEED_FRT_SIGN" -eq 42 ]; then
-    KEYSTORE="/tmp/pchm30_frt.keystore"
-    keytool -genkeypair -v -keystore "$KEYSTORE" -storepass pchm30frt -keypass pchm30frt \
-      -alias pchm30frt -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PCHM30, O=Android, C=CN" >/dev/null 2>&1
-    zipalign -f -p 4 "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk"
-    apksigner sign --ks "$KEYSTORE" --ks-pass pass:pchm30frt --key-pass pass:pchm30frt \
-      --ks-key-alias pchm30frt --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-      --out "$FRT_APK" "${FRT_APK%.apk}.aligned.apk"
-    rm -f "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk" "${FRT_APK}.idsig" "$KEYSTORE"
-    chmod 0644 "$FRT_APK"
-    echo "  [PASS] Signed patched FrameworksResTarget.apk"
-  elif [ "$NEED_FRT_SIGN" -ne 0 ]; then
-    exit "$NEED_FRT_SIGN"
-  fi
+  KEYSTORE="/tmp/pchm30_frt.keystore"
+  keytool -genkeypair -v -keystore "$KEYSTORE" -storepass pchm30frt -keypass pchm30frt \
+    -alias pchm30frt -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PCHM30, O=Android, C=CN" >/dev/null 2>&1
+  zipalign -f -p 4 "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk"
+  apksigner sign --ks "$KEYSTORE" --ks-pass pass:pchm30frt --key-pass pass:pchm30frt \
+    --ks-key-alias pchm30frt --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+    --out "$FRT_APK" "${FRT_APK%.apk}.aligned.apk"
+  rm -f "${FRT_APK%.apk}.unaligned.apk" "${FRT_APK%.apk}.aligned.apk" "${FRT_APK}.idsig" "$KEYSTORE"
+  chmod 0644 "$FRT_APK"
+  echo "  [PASS] Signed patched FrameworksResTarget.apk"
+fi
+
+# 6.8b Pattern-patch /system/bin/surfaceflinger if QTI 3.x 0x080x0000 HWC opcode writers exist
+echo "=== Checking /system/bin/surfaceflinger for QTI 3.x 0x080x0000 HWC writers ==="
+if [ -f "$SYS_DIR/bin/surfaceflinger" ]; then
+  python3 - "$SYS_DIR/bin/surfaceflinger" <<'PY'
+import struct, sys
+from pathlib import Path
+sf_path = Path(sys.argv[1])
+buf = bytearray(sf_path.read_bytes())
+PACIASP = 0xD503233F
+RET = struct.pack("<I", 0xD65F03C0)
+target_opcodes = {0x800, 0x801, 0x803, 0x804}
+patched_entries = set()
+for off in range(0x80000, len(buf) - 4, 4):
+    w = struct.unpack_from("<I", buf, off)[0]
+    if (w & 0xFFE0001F) == 0x52A00001:
+        imm16 = (w >> 5) & 0xFFFF
+        if imm16 in target_opcodes:
+            entry = None
+            for back in range(4, 48, 4):
+                if off - back >= 0 and struct.unpack_from("<I", buf, off - back)[0] == PACIASP:
+                    entry = off - back
+                    break
+            if entry is not None and entry not in patched_entries:
+                buf[entry:entry + 4] = RET
+                patched_entries.add(entry)
+                print(f"  [PASS] Patched surfaceflinger QTI opcode 0x{imm16<<16:08x} writer @ 0x{entry:x} -> ret")
+if patched_entries:
+    sf_path.write_bytes(buf)
+    sf_path.chmod(0o755)
+    print(f"  [PASS] Patched {len(patched_entries)} QTI HWC opcode writers in surfaceflinger")
+else:
+    print("  [INFO] No matching movz w1,#0x80x0000 writers found in surfaceflinger")
+PY
 fi
 
 # 6.9 Patch QTI libupdateprof.qti.so (IQspmhal WDT) & libavenhancements.so (setupOmxVpp hardware video SIGSEGV) if present!
