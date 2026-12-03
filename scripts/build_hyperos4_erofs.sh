@@ -478,7 +478,7 @@ for idx, p in enumerate(base_cils):
     lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
     out, nlmsg_cnt = [], 0
     for l in lines:
-        if ("nlmsg" in l and ("allowx" in l or "permissionx" in l)) or ("policycap" in l and "netlink_xperm" in l):
+        if ("nlmsg" in l and ("allowx" in l or "permissionx" in l)) or l.lstrip().startswith("(policycap "):
             out.append(f"; [HOST-SECILC-A17-SKIP] {l}")
             nlmsg_cnt += 1
         else:
