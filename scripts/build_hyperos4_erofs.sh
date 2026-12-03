@@ -682,6 +682,18 @@ chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$
            "$SYSEXT_DIR/etc/vintf/manifest/pchm30-fingerprint-bridge.xml"
 chmod 0755 "$SYSEXT_DIR/bin/hw/pchm30-fingerprint-bridge"
 
+# Declare PCHM30 hardware fingerprint feature + satisfy TeleService required uses-library (continuity_sdk_app)
+mkdir -p "$SYSEXT_DIR/etc/permissions"
+cat > "$SYSEXT_DIR/etc/permissions/pchm30-hyperos-compat.xml" <<'EOF_PERM'
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <feature name="android.hardware.fingerprint" />
+    <library name="continuity_sdk_app" file="/product/framework/miui-uninstall-empty.jar" />
+</permissions>
+EOF_PERM
+chmod 0644 "$SYSEXT_DIR/etc/permissions/pchm30-hyperos-compat.xml"
+echo "  [PASS] Installed pchm30-hyperos-compat.xml (android.hardware.fingerprint + continuity_sdk_app for TeleService)"
+
 mkdir -p "$PROD_DIR/app/GrapheneCamera"
 cp -f "$ASSETS_DIR/app/GrapheneCamera/GrapheneCamera.apk" "$PROD_DIR/app/GrapheneCamera/GrapheneCamera.apk"
 chmod 0755 "$PROD_DIR/app/GrapheneCamera"
