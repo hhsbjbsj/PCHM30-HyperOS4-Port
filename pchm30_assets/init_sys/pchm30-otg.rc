@@ -1,0 +1,8 @@
+# The frozen vendor already grants init access to vendor_sysfs_usb_supply.
+on boot
+    chown system system /sys/class/power_supply/usb/otg_switch
+    chmod 0664 /sys/class/power_supply/usb/otg_switch
+    write /sys/class/power_supply/usb/otg_switch 1
+
+on property:sys.boot_completed=1
+    write /sys/class/power_supply/usb/otg_switch 1

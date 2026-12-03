@@ -1,0 +1,4 @@
+# Bind-mount PCHM30 waterdrop FrameworksResTarget.apk (no fake 350px notch / no black cutout fill / no OLED AOD)
+# over frozen Android 11 /vendor/overlay/FrameworksResTarget.apk without modifying /vendor partition.
+on post-fs
+    mount none /system_ext/etc/pchm30/FrameworksResTarget.apk /vendor/overlay/FrameworksResTarget.apk bind

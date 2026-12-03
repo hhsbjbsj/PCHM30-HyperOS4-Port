@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+# PCHM30 native hardware compatibility & smoothness tweaks for ColorOS 15 on Linux 4.14.
+on early-init
+    # Direct-load /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin without 60s ueventd timeout
+    write /sys/module/firmware_class/parameters/path /odm/firmware
+    write /sys/class/firmware/timeout 2
+
+# Disable only the optional bootreceiver trace instance on the actual old kernel.
+on late-fs && property:ro.kernel.version=4.14
+    setprop bootreceiver.enable 0
+
+# Snapdragon 665 (sm6125) smoothness & animation responsiveness tuning (verified on PCHM30)
+on property:sys.boot_completed=1
+    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us 25000
+    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/hispeed_load 75
+    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/hispeed_freq 1516800
+    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/pl 1
+    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/up_rate_limit_us 500
+    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us 25000
+    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/hispeed_load 75
+    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/hispeed_freq 1804800
+    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/pl 1
+    write /proc/sys/vm/swappiness 80
+    write /sys/block/sda/queue/read_ahead_kb 256
+    setprop debug.sf.oplus_display_trace.enable 0
+    setprop debug.sf.auto_latch_unsignaled 1
+    setprop persist.sys.pkwallet.support false

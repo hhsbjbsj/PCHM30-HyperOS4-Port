@@ -1,0 +1,5 @@
+service pchm30_fp_bridge /system_ext/bin/hw/pchm30-fingerprint-bridge
+    class hal
+    user system
+    group system input
+    interface android.hardware.biometrics.fingerprint@2.1::IBiometricsFingerprint default

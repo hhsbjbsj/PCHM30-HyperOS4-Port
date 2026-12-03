@@ -1,0 +1,16 @@
+# PCHM30 power optimization:
+# 1. Disable Perfetto traced crash-loop (eliminates 5s flags_health_check audit storm & CPU wakeups)
+# 2. Disable OPPO midasd telemetry daemon (eliminates 1s polling of nonexistent ICharger/default AIDL HAL)
+on boot
+    setprop persist.traced.enable 0
+    setprop persist.sys.midasd.enable 0
+    stop traced
+    stop traced_probes
+    stop midasd
+
+on property:sys.boot_completed=1
+    setprop persist.traced.enable 0
+    setprop persist.sys.midasd.enable 0
+    stop traced
+    stop traced_probes
+    stop midasd

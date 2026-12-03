@@ -1,0 +1,155 @@
+name: Build PCHM30 HyperOS 4.0 (Android 17) EROFS Port
+
+on:
+  workflow_dispatch:
+    inputs:
+      donor_preset:
+        description: 'Official Xiaomi HyperOS Qualcomm China Recovery ROM'
+        required: true
+        default: 'zorn_OS4.0.5.0'
+        type: choice
+        options:
+          - 'zorn_OS4.0.5.0'
+          - 'dada_OS4.0.5.0'
+          - 'marble_OS3.0.5.0'
+          - 'custom'
+      custom_donor_url:
+        description: 'Custom Xiaomi Recovery ROM URL (only when donor_preset=custom)'
+        required: false
+        default: ''
+        type: string
+      selinux_mode:
+        description: 'Boot SELinux mode (use permissive for bring-up)'
+        required: true
+        default: 'permissive'
+        type: choice
+        options:
+          - 'permissive'
+          - 'enforcing'
+
+permissions:
+  contents: write
+
+jobs:
+  build-hyperos4:
+    name: Build HyperOS 4.0 EROFS + Boot for PCHM30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free runner disk space for 8GB OTA + extraction
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost || true
+          df -h
+
+      - name: Checkout PCHM30-HyperOS4-Port
+        uses: actions/checkout@v4
+
+      - name: Install build tooling (erofs-utils, aria2, zstd, payload-dumper-go, magiskboot)
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils aria2 zstd cpio unzip file android-sdk-libsparse-utils apksigner zipalign aapt
+
+          curl -fSL "https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz" -o /tmp/pd.tar.gz
+          tar -xzf /tmp/pd.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
+          rm -f /tmp/pd.tar.gz /tmp/payload-dumper-go
+
+          curl -fSL "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk" -o /tmp/magisk.apk
+          unzip -o -j /tmp/magisk.apk lib/x86_64/libmagiskboot.so -d /tmp
+          sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
+          rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
+
+      - name: Download PCHM30 Android 17 base assets (boot-run9.img + Run28 A17 BPF/epoll_pwait2 Image + VNDK 30 APEX)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/base_assets
+          gh release download pchm30-a17-assets-v1 \
+            -R hhsbjbsj/PCHM30-ColorOS17-Port \
+            -p boot-run9.img \
+            -p kernel-run28-a17.Image \
+            -p com.android.vndk.v30.apex \
+            -D /tmp/base_assets
+          ls -lh /tmp/base_assets
+
+      - name: Build patched boot-hyperos4.img (Run28 A17 kernel + EROFS /system)
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/hyperos4_out
+          chmod +x scripts/patch_boot_hyperos4.sh scripts/build_hyperos4_erofs.sh
+          ./scripts/patch_boot_hyperos4.sh \
+            /tmp/base_assets/boot-run9.img \
+            /tmp/hyperos4_out/boot-hyperos4.img \
+            "${{ inputs.selinux_mode }}" \
+            1 \
+            /tmp/base_assets/kernel-run28-a17.Image
+
+      - name: Build single-partition HyperOS 4.0 EROFS system.img (<= 5.10 GiB)
+        run: |
+          set -Eeuo pipefail
+          case "${{ inputs.donor_preset }}" in
+            zorn_OS4.0.5.0)
+              DONOR_URL="https://cdnorg.d.miui.com/OS4.0.5.0.XOKCNXM/zorn-ota_full-OS4.0.5.0.XOKCNXM-user-17.0-ecda0c34a8.zip"
+              ;;
+            dada_OS4.0.5.0)
+              DONOR_URL="https://cdnorg.d.miui.com/OS4.0.5.0.XOCCNXM/dada-ota_full-OS4.0.5.0.XOCCNXM-user-17.0-58e6178eac.zip"
+              ;;
+            marble_OS3.0.5.0)
+              DONOR_URL="https://cdnorg.d.miui.com/OS3.0.5.0.VMRCNXM/marble-ota_full-OS3.0.5.0.VMRCNXM-user-15.0-727afd7728.zip"
+              ;;
+            custom)
+              DONOR_URL="${{ inputs.custom_donor_url }}"
+              ;;
+          esac
+          echo "Using DONOR_URL=$DONOR_URL"
+          sudo env PATH="$PATH" WORK_DIR="/tmp/hyperos4-work" \
+            ./scripts/build_hyperos4_erofs.sh \
+              "$DONOR_URL" \
+              "$PWD/pchm30_assets" \
+              /tmp/base_assets/com.android.vndk.v30.apex \
+              /tmp/hyperos4_out
+          sudo chown -R "$(id -u):$(id -g)" /tmp/hyperos4_out
+          ls -lh /tmp/hyperos4_out
+
+      - name: Compress and split system-hyperos4-erofs.img for GitHub Release (<= 1.8 GiB parts)
+        run: |
+          set -Eeuo pipefail
+          cd /tmp/hyperos4_out
+          zstd -T0 -3 -f system-hyperos4-erofs.img -o system-hyperos4-erofs.img.zst
+          rm -f system-hyperos4-erofs.img
+          split -b 1800M -d -a 2 system-hyperos4-erofs.img.zst system-hyperos4-erofs.img.zst.part
+          rm -f system-hyperos4-erofs.img.zst
+          sha256sum boot-hyperos4.img system-hyperos4-erofs.img.zst.part* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish Release with boot-hyperos4.img and system-hyperos4-erofs.img parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          TAG="hyperos4-${{ inputs.donor_preset }}-run${{ github.run_number }}"
+          NOTES=$(cat <<EOF
+          ## PCHM30 HyperOS 4.0 (Android 17) EROFS Port (Build #${{ github.run_number }})
+          - **Donor**: \`${{ inputs.donor_preset }}\`
+          - **SELinux mode**: \`${{ inputs.selinux_mode }}\`
+          - **Target partition**: Stock \`/dev/block/sda7\` (5.10 GiB, NO repartition needed)
+
+          ### Build Report
+          \`\`\`
+          $(cat /tmp/hyperos4_out/build-report.txt)
+          \`\`\`
+          EOF
+          )
+          gh release create "$TAG" \
+            --title "PCHM30 HyperOS 4.0 (${{ inputs.donor_preset }}) Build #${{ github.run_number }}" \
+            --notes "$NOTES" \
+            /tmp/hyperos4_out/boot-hyperos4.img \
+            /tmp/hyperos4_out/system-hyperos4-erofs.img.zst.part* \
+            /tmp/hyperos4_out/SHA256SUMS.txt \
+            /tmp/hyperos4_out/build-report.txt \
+            /tmp/hyperos4_out/sizes-before-debloat.txt \
+            /tmp/hyperos4_out/sizes-after-debloat.txt

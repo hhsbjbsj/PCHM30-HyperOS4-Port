@@ -1,0 +1,17 @@
+# Preserve the V5 VoLTE profile, with operator IMS video explicitly disabled.
+# build.prop defaults alone do not replace persist.* values stored in /data.
+# The per-slot override (suffix 0/1, without a dot) also bypasses platform flags.
+on property:ro.persistent_properties.ready=true
+    setprop persist.dbg.vt_avail_ovr 0
+    setprop persist.dbg.vt_avail_ovr0 0
+    setprop persist.dbg.vt_avail_ovr1 0
+
+# Prevent a later legacy vendor action from restoring a video debug override.
+on property:persist.dbg.vt_avail_ovr=1
+    setprop persist.dbg.vt_avail_ovr 0
+
+on property:persist.dbg.vt_avail_ovr0=1
+    setprop persist.dbg.vt_avail_ovr0 0
+
+on property:persist.dbg.vt_avail_ovr1=1
+    setprop persist.dbg.vt_avail_ovr1 0

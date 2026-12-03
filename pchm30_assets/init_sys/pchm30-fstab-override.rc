@@ -1,0 +1,4 @@
+# Bind-mount DFE fstab.qcom over frozen Android 11 /vendor/etc/fstab.qcom
+# before early-fs (vold) and fs/late-fs (mount_all) execute.
+on early-init
+    mount none /system_ext/etc/pchm30/fstab.qcom /vendor/etc/fstab.qcom bind
