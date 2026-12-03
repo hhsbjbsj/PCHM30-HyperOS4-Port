@@ -710,7 +710,7 @@ python3 - "$SYS_DIR/etc/init" "$SYSEXT_DIR/etc/init" "$PROD_DIR/etc/init" <<'PY'
 import re, sys
 from pathlib import Path
 bad_services = (
-    "qseelogd", "loc_sys_service", "finddevice", "mtdservice", "mi_thermald",
+    "qseelogd", "iorapd", "loc_sys_service", "finddevice", "mtdservice", "mi_thermald",
     "misight", "mqsasd", "secureboot", "gptresize", "checknv", "offline.log",
     "dmadio", "midfs", "milletmonitor", "miuitcptracker", "nativedebug",
     "cammsger", "cameraopt", "dumpaudiobinder", "hyper_bpfloader", "bpf_service",
@@ -1263,6 +1263,7 @@ sys_overrides = {
     "ro.control_privapp_permissions": "log",
     "persist.traced.enable": "0",
     "persist.sys.midasd.enable": "0",
+    "ro.iorapd.enable": "false",
     "debug.stagefright.omx_default_rank": "0",
 }
 patch_prop(sys_dir / "build.prop", overrides=sys_overrides)
